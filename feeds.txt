@@ -1,0 +1,54 @@
+# Nyhetsflöden: Källa | Region | RSS-adress
+# Lägg till/ta bort rader fritt. Starta om containern efter ändring.
+# Status-sidan i appen visar om ett flöde inte fungerar.
+
+# Sverige
+SVT Nyheter | Sverige | https://www.svt.se/nyheter/rss.xml
+Ekot (SR) | Sverige | https://api.sr.se/api/rss/program/83
+DN | Sverige | https://www.dn.se/rss/
+
+# Norden
+NRK | Norge | https://www.nrk.no/toppsaker.rss
+Yle | Finland | https://feeds.yle.fi/uutiset/v1/majorHeadlines/YLE_UUTISET.rss
+DR | Danmark | https://www.dr.dk/nyheder/service/feeds/allenyheder
+
+# Tyskland
+Tagesschau | Tyskland | https://www.tagesschau.de/index~rss2.xml
+Der Spiegel | Tyskland | https://www.spiegel.de/schlagzeilen/index.rss
+DW | Tyskland | https://rss.dw.com/rdf/rss-en-top
+
+# Frankrike
+Le Monde | Frankrike | https://www.lemonde.fr/rss/une.xml
+France 24 | Frankrike | https://www.france24.com/en/rss
+
+# Storbritannien
+BBC News | Storbritannien | https://feeds.bbci.co.uk/news/world/rss.xml
+BBC News UK | Storbritannien | https://feeds.bbci.co.uk/news/uk/rss.xml
+# The Guardian blockerar hämtning från servrar
+# The Guardian | Storbritannien | https://www.theguardian.com/world/rss
+Sky News | Storbritannien | https://feeds.skynews.com/feeds/rss/world.xml
+
+# USA (AP och Reuters har inga öppna RSS-flöden längre)
+NPR | USA | https://feeds.npr.org/1001/rss.xml
+New York Times | USA | https://rss.nytimes.com/services/xml/rss/nyt/World.xml
+New York Times US | USA | https://rss.nytimes.com/services/xml/rss/nyt/US.xml
+
+# Övriga Europa / EU
+El País | Spanien | https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/portada
+ANSA | Italien | https://www.ansa.it/sito/ansait_rss.xml
+Politico Europe | EU | https://www.politico.eu/feed/
+# Euronews svarar 406 på RSS-anrop
+# Euronews | EU | https://www.euronews.com/rss
+
+# Ukraina
+Kyiv Independent | Ukraina | https://kyivindependent.com/news-archive/rss/
+
+# Mellanöstern
+Al Jazeera | Mellanöstern | https://www.aljazeera.com/xml/rss/all.xml
+
+# Asien
+South China Morning Post | Kina | https://www.scmp.com/rss/91/feed
+The Hindu | Indien | https://www.thehindu.com/news/international/feeder/default.rss
+# NHK gav 0 artiklar
+# NHK | Japan | https://www3.nhk.or.jp/rss/news/cat0.xml
+Japan Times | Japan | https://www.japantimes.co.jp/feed/

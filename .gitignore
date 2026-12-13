@@ -1,0 +1,18 @@
+# Hemligheter: API-nyckel och mejllösenord
+.env
+env
+.env.*
+!.env.example
+
+# Databas och körningsdata
+data/
+*.db
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Lokala anteckningar om den egna driftmiljön
+LOKALT.md
+.venv/

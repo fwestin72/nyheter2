@@ -1,0 +1,71 @@
+import sqlite3
+import datetime as dt
+
+from . import config
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS articles (
+    id INTEGER PRIMARY KEY,
+    source TEXT, region TEXT, url TEXT UNIQUE, title TEXT, summary TEXT,
+    published TEXT, fetched_at TEXT, body TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_articles_published ON articles(published);
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY,
+    started_at TEXT, finished_at TEXT, status TEXT, message TEXT,
+    input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS stories (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER, rank INTEGER, section TEXT, headline TEXT, body TEXT,
+    sources TEXT
+);
+CREATE TABLE IF NOT EXISTS subscribers (
+    email TEXT PRIMARY KEY, subscribed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS pending_subscribers (
+    email TEXT PRIMARY KEY, code TEXT, requested_at TEXT
+);
+CREATE TABLE IF NOT EXISTS inbox_log (
+    id INTEGER PRIMARY KEY, at TEXT, sender TEXT, action TEXT
+);
+CREATE TABLE IF NOT EXISTS feed_status (
+    url TEXT PRIMARY KEY, source TEXT, last_checked TEXT, ok INTEGER,
+    items INTEGER, error TEXT
+);
+"""
+
+
+def now_utc() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def connect():
+    conn = sqlite3.connect(config.DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init():
+    with connect() as conn:
+        conn.executescript(SCHEMA)
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(runs)")]
+        if "debug" not in cols:
+            conn.execute("ALTER TABLE runs ADD COLUMN debug TEXT")
+        if "billing_error" not in cols:
+            conn.execute("ALTER TABLE runs ADD COLUMN billing_error INTEGER DEFAULT 0")
+
+
+def cleanup(conn):
+    """Tar bort gamla artiklar (7 dagar), obekräftade prenumerationer och gamla körningar (30 dagar)."""
+    now = dt.datetime.now(dt.timezone.utc)
+    a_cut = (now - dt.timedelta(days=7)).isoformat(timespec="seconds")
+    r_cut = (now - dt.timedelta(days=30)).isoformat(timespec="seconds")
+    p_cut = (now - dt.timedelta(days=config.CONFIRM_DAYS)).isoformat(timespec="seconds")
+    conn.execute("DELETE FROM articles WHERE fetched_at < ?", (a_cut,))
+    conn.execute("DELETE FROM pending_subscribers WHERE requested_at < ?", (p_cut,))
+    old = [r["id"] for r in conn.execute("SELECT id FROM runs WHERE started_at < ?", (r_cut,))]
+    for rid in old:
+        conn.execute("DELETE FROM stories WHERE run_id = ?", (rid,))
+        conn.execute("DELETE FROM runs WHERE id = ?", (rid,))
+    conn.commit()

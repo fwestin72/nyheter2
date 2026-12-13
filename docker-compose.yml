@@ -1,0 +1,11 @@
+services:
+  nyhetsapp:
+    build: .
+    container_name: nyhetsapp
+    restart: unless-stopped
+    ports:
+      - "8091:8080"   # öppna http://<qnap-ip>:8091
+    env_file: .env
+    volumes:
+      - ./data:/data
+      - ./feeds.txt:/app/feeds.txt:ro

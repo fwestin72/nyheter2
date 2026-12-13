@@ -1,0 +1,66 @@
+import os
+
+TZ = "Europe/Stockholm"
+DB_PATH = os.getenv("DB_PATH", "/data/nyheter.db")
+FEEDS_FILE = os.getenv("FEEDS_FILE", "/app/feeds.txt")
+
+CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-haiku-5-5")
+# Separata modeller per steg (tomt = använd CLAUDE_MODEL)
+CLUSTER_MODEL = os.getenv("CLUSTER_MODEL", "") or CLAUDE_MODEL  # grupperingen: stor indata, Haiku räcker
+WRITE_MODEL = os.getenv("WRITE_MODEL", "") or CLAUDE_MODEL      # skrivandet: här märks språket
+HOURS_BACK = int(os.getenv("HOURS_BACK", "12"))
+MAX_STORIES = int(os.getenv("MAX_STORIES", "15"))
+MAX_ARTICLES_PER_STORY = int(os.getenv("MAX_ARTICLES_PER_STORY", "4"))
+
+
+def _parse_times(value: str):
+    times = []
+    for part in value.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        h, m = part.split(":")
+        times.append((int(h), int(m)))
+    return times
+
+
+RUN_TIMES = _parse_times(os.getenv("RUN_TIMES", "07:15,17:15"))
+
+SECTIONS = ["Sverige", "Europa", "Världen", "Ekonomi"]
+
+
+def load_feeds():
+    """Läser feeds.txt: en rad per flöde, 'Källa | Region | URL'. # = kommentar."""
+    feeds = []
+    with open(FEEDS_FILE, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = [p.strip() for p in line.split("|")]
+            if len(parts) != 3:
+                continue
+            feeds.append(tuple(parts))
+    return feeds
+
+# Mejlutskick (lämna SMTP_HOST tomt för att stänga av)
+SMTP_HOST = os.getenv("SMTP_HOST", "")
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_SECURITY = os.getenv("SMTP_SECURITY", "starttls").lower()  # starttls | ssl | none
+SMTP_USER = os.getenv("SMTP_USER", "")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+MAIL_FROM = os.getenv("MAIL_FROM", "")
+MAIL_TO = os.getenv("MAIL_TO", "")
+APP_URL = os.getenv("APP_URL", "")
+
+# Prenumeration via mejl: appen läser brevlådan med POP3 (lämna POP3_HOST tomt för att stänga av)
+POP3_HOST = os.getenv("POP3_HOST", "")
+POP3_PORT = int(os.getenv("POP3_PORT", "110"))
+POP3_SECURITY = os.getenv("POP3_SECURITY", "starttls").lower()  # starttls | ssl | none
+POP3_USER = os.getenv("POP3_USER", "") or SMTP_USER
+POP3_PASSWORD = os.getenv("POP3_PASSWORD", "") or SMTP_PASSWORD
+POP3_MINUTES_BEFORE = int(os.getenv("POP3_MINUTES_BEFORE", "30"))  # läs brevlådan så här långt före varje utskick
+MAX_SUBSCRIBERS = int(os.getenv("MAX_SUBSCRIBERS", "50"))
+# Dubbel bekräftelse: en prenumeration gäller först när mottagaren svarat på bekräftelsemejlet
+CONFIRM_DAYS = int(os.getenv("CONFIRM_DAYS", "7"))      # så länge gäller en bekräftelsekod
+MAX_PENDING = int(os.getenv("MAX_PENDING", "20"))       # högst så många obekräftade åt gången (skydd mot missbruk)

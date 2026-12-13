@@ -1,0 +1,284 @@
+import datetime as dt
+import html
+import json
+import logging
+import threading
+from contextlib import asynccontextmanager
+from zoneinfo import ZoneInfo
+
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
+from fastapi import FastAPI, Form
+from fastapi.responses import HTMLResponse, RedirectResponse
+
+from . import config, db, inbox, mailer, pipeline
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+TZ = ZoneInfo(config.TZ)
+scheduler = BackgroundScheduler(timezone=TZ)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    db.init()
+    for h, m in config.RUN_TIMES:
+        scheduler.add_job(
+            pipeline.run_once,
+            CronTrigger(hour=h, minute=m, timezone=TZ),
+            id=f"run-{h:02d}{m:02d}",
+            misfire_grace_time=1800,
+            coalesce=True,
+        )
+    if inbox.enabled():
+        # Läs brevlådan 30 minuter före varje utskick
+        for h, m in config.RUN_TIMES:
+            total = (h * 60 + m - config.POP3_MINUTES_BEFORE) % (24 * 60)
+            scheduler.add_job(inbox.check, CronTrigger(hour=total // 60, minute=total % 60, timezone=TZ),
+                              id=f"inbox-{h:02d}{m:02d}", misfire_grace_time=1800, coalesce=True)
+    scheduler.start()
+    yield
+    scheduler.shutdown(wait=False)
+
+
+app = FastAPI(lifespan=lifespan, title="Nyheter")
+
+DAYS = ["måndag", "tisdag", "onsdag", "torsdag", "fredag", "lördag", "söndag"]
+MONTHS = ["januari", "februari", "mars", "april", "maj", "juni", "juli", "augusti",
+          "september", "oktober", "november", "december"]
+
+CSS = """
+:root{--bg:#f7f6f3;--fg:#1d1d1b;--muted:#6b6a66;--card:#fff;--line:#e4e2dc;--accent:#1f5fa8}
+@media (prefers-color-scheme: dark){:root{--bg:#161615;--fg:#ecebe7;--muted:#9a9893;--card:#1f1f1d;--line:#2e2d2a;--accent:#7fb0ea}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+main{max-width:760px;margin:0 auto;padding:24px 18px 60px}
+header{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+h1{font-size:28px;margin:0}
+.meta{color:var(--muted);font-size:14px}
+nav a,.btn{color:var(--accent);text-decoration:none;font-size:14px;margin-left:12px}
+.btn{background:none;border:1px solid var(--accent);border-radius:6px;padding:4px 10px;cursor:pointer}
+h2{font-size:14px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:36px 0 10px;border-bottom:1px solid var(--line);padding-bottom:6px}
+article{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:12px 0}
+article h3{margin:0 0 6px;font-size:20px;line-height:1.3}
+article p{margin:0 0 10px}
+.src{font-size:13px;color:var(--muted)}
+.src a{color:var(--accent);text-decoration:none}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td,th{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.err{color:#c0392b}.ok{color:#2e8b57}
+select{font-size:14px}
+"""
+
+
+def _local(iso: str | None) -> dt.datetime | None:
+    if not iso:
+        return None
+    return dt.datetime.fromisoformat(iso).astimezone(TZ)
+
+
+def _fmt_long(iso):
+    t = _local(iso)
+    if not t:
+        return ""
+    return f"{DAYS[t.weekday()].capitalize()} {t.day} {MONTHS[t.month - 1]}, kl. {t:%H:%M}"
+
+
+def _fmt_short(iso):
+    t = _local(iso)
+    return t.strftime("%Y-%m-%d %H:%M") if t else ""
+
+
+def _page(title, body):
+    return HTMLResponse(
+        f"<!doctype html><html lang='sv'><head><meta charset='utf-8'>"
+        f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<title>{html.escape(title)}</title><style>{CSS}</style></head><body><main>{body}</main></body></html>"
+    )
+
+
+def _paragraphs(text):
+    parts = [p.strip() for p in text.split("\n\n") if p.strip()]
+    return "".join(f"<p>{html.escape(p)}</p>" for p in parts)
+
+
+@app.get("/", response_class=HTMLResponse)
+def index(run: int | None = None):
+    with db.connect() as conn:
+        runs = conn.execute(
+            "SELECT * FROM runs WHERE status='ok' ORDER BY id DESC LIMIT 30"
+        ).fetchall()
+        current = None
+        if run:
+            current = conn.execute("SELECT * FROM runs WHERE id=? AND status='ok'", (run,)).fetchone()
+        if not current and runs:
+            current = runs[0]
+        stories = []
+        if current:
+            stories = conn.execute(
+                "SELECT * FROM stories WHERE run_id=? ORDER BY rank", (current["id"],)
+            ).fetchall()
+
+    running = " · <em>uppdatering pågår …</em>" if pipeline.is_running() else ""
+    times = ", ".join(f"{h:02d}:{m:02d}" for h, m in config.RUN_TIMES)
+    options = "".join(
+        f"<option value='{r['id']}'{' selected' if current and r['id'] == current['id'] else ''}>{_fmt_short(r['finished_at'])}</option>"
+        for r in runs
+    )
+    out = [
+        "<header><h1>Nyheter</h1><div>"
+        "<form method='post' action='/run' style='display:inline'><button class='btn'>Uppdatera nu</button></form>"
+        "<nav style='display:inline'><a href='/status'>Status</a></nav></div></header>",
+        f"<div class='meta'>{_fmt_long(current['finished_at']) if current else 'Ingen sammanfattning ännu'}{running}"
+        f" · uppdateras {times}</div>",
+    ]
+    if runs:
+        out.append(
+            "<form method='get' action='/' class='meta' style='margin-top:6px'>Tidigare: "
+            f"<select name='run' onchange='this.form.submit()'>{options}</select></form>"
+        )
+    if not stories:
+        out.append("<p style='margin-top:30px'>Inga nyheter ännu. Klicka på <b>Uppdatera nu</b> för att hämta den första sammanfattningen (tar några minuter).</p>")
+
+    for section in config.SECTIONS:
+        items = [s for s in stories if s["section"] == section]
+        if not items:
+            continue
+        out.append(f"<h2>{section}</h2>")
+        for s in items:
+            groups = {}
+            for src in json.loads(s["sources"] or "[]"):
+                g = groups.setdefault(src["source"], [])
+                if src["url"] not in [u for u, _ in g]:
+                    g.append((src["url"], src["title"]))
+            srcs = []
+            for name, links in groups.items():
+                if len(links) == 1:
+                    url, title = links[0]
+                    srcs.append(
+                        f"<a href='{html.escape(url)}' target='_blank' rel='noopener' title='{html.escape(title)}'>{html.escape(name)}</a>"
+                    )
+                else:
+                    nums = " ".join(
+                        f"<a href='{html.escape(url)}' target='_blank' rel='noopener' title='{html.escape(title)}'>{n}</a>"
+                        for n, (url, title) in enumerate(links, 1)
+                    )
+                    srcs.append(f"{html.escape(name)} <sup>{nums}</sup>")
+            out.append(
+                f"<article><h3>{html.escape(s['headline'])}</h3>{_paragraphs(s['body'])}"
+                f"<div class='src'>Källor: {' · '.join(srcs)}</div></article>"
+            )
+    return _page("Nyheter", "".join(out))
+
+
+@app.post("/run")
+def run_now():
+    if not pipeline.is_running():
+        threading.Thread(target=pipeline.run_once, daemon=True).start()
+    return RedirectResponse("/", status_code=303)
+
+
+@app.post("/mail-test")
+def mail_test():
+    with db.connect() as conn:
+        run = conn.execute("SELECT id FROM runs WHERE status='ok' ORDER BY id DESC LIMIT 1").fetchone()
+        if not mailer.enabled() or not mailer.fixed_recipients():
+            result = "Mejl är inte inställt (SMTP_HOST och MAIL_TO i .env)."
+        elif not run:
+            result = "Det finns ingen sammanfattning att skicka än."
+        else:
+            try:
+                result = "Testmejl (bara till MAIL_TO): " + pipeline.send_run(conn, run["id"], mailer.fixed_recipients())
+            except Exception as ex:  # noqa: BLE001
+                result = f"Mejlet kunde inte skickas: {ex}"
+    return _page("Testmejl", f"<p>{html.escape(result)}</p><p><a href='/status'>← Status</a></p>")
+
+
+@app.post("/unsubscribe")
+def admin_unsubscribe(email: str = Form(...)):
+    with db.connect() as conn:
+        conn.execute("DELETE FROM subscribers WHERE email=?", (email.lower(),))
+        conn.execute("DELETE FROM pending_subscribers WHERE email=?", (email.lower(),))
+        conn.execute("INSERT INTO inbox_log(at, sender, action) VALUES (?,?,?)", (db.now_utc(), email.lower(), "borttagen manuellt"))
+    return RedirectResponse("/status", status_code=303)
+
+
+@app.post("/inbox-check")
+def inbox_check():
+    threading.Thread(target=inbox.check, daemon=True).start()
+    return RedirectResponse("/status", status_code=303)
+
+
+@app.get("/status", response_class=HTMLResponse)
+def status():
+    with db.connect() as conn:
+        runs = conn.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 20").fetchall()
+        feeds = conn.execute("SELECT * FROM feed_status ORDER BY ok, source").fetchall()
+        month_start = dt.datetime.now(TZ).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        tok = conn.execute(
+            "SELECT COALESCE(SUM(input_tokens),0) i, COALESCE(SUM(output_tokens),0) o FROM runs WHERE started_at >= ?",
+            (month_start.astimezone(dt.timezone.utc).isoformat(timespec="seconds"),),
+        ).fetchone()
+
+    out = [
+        "<header><h1>Status</h1><nav><a href='/'>← Nyheter</a></nav></header>",
+        f"<p class='meta'>Gruppering: {html.escape(config.CLUSTER_MODEL)} · Skrivande: {html.escape(config.WRITE_MODEL)} · Tokens denna månad: "
+        f"{tok['i']:,} in / {tok['o']:,} ut</p>".replace(",", " "),
+        f"<p class='meta'>Fasta mottagare: {html.escape(config.MAIL_TO) if mailer.enabled() and config.MAIL_TO else 'inga'} "
+        "<form method='post' action='/mail-test' style='display:inline'><button class='btn'>Skicka testmejl</button></form></p>",
+        "<h2>Körningar</h2><table><tr><th>Start</th><th>Status</th><th>Info</th><th>Tokens in/ut</th></tr>",
+    ]
+    for r in runs:
+        cls = "ok" if r["status"] == "ok" else ("err" if r["status"] == "error" else "")
+        out.append(
+            f"<tr><td>{_fmt_short(r['started_at'])}</td><td class='{cls}'>{html.escape(r['status'] or '')}</td>"
+            f"<td>{html.escape(r['message'] or '')}</td><td>{r['input_tokens']} / {r['output_tokens']}</td></tr>"
+        )
+    out.append("</table>")
+    last = next((r for r in runs if r["debug"]), None)
+    if last:
+        out.append(
+            f"<details style='margin-top:12px'><summary class='meta'>Claudes grupperingssvar ({_fmt_short(last['started_at'])})</summary>"
+            f"<pre style='white-space:pre-wrap;font-size:13px'>{html.escape(last['debug'])}</pre></details>"
+        )
+    if inbox.enabled():
+        with db.connect() as conn:
+            subs = conn.execute("SELECT * FROM subscribers ORDER BY subscribed_at").fetchall()
+            pending = conn.execute("SELECT * FROM pending_subscribers ORDER BY requested_at").fetchall()
+            logs = conn.execute("SELECT * FROM inbox_log ORDER BY id DESC LIMIT 15").fetchall()
+        out.append(
+            f"<h2>Prenumeranter ({len(subs)})</h2>"
+            f"<p class='meta'>Brevlådan: {html.escape(inbox.last_status['text'])}"
+            f"{' (' + _fmt_short(inbox.last_status['at']) + ')' if inbox.last_status['at'] else ''} "
+            "<form method='post' action='/inbox-check' style='display:inline'><button class='btn'>Kontrollera nu</button></form></p>"
+            "<table><tr><th>Adress</th><th>Sedan</th><th></th></tr>"
+        )
+        for sub in subs:
+            out.append(
+                f"<tr><td>{html.escape(sub['email'])}</td><td>{_fmt_short(sub['subscribed_at'])}</td>"
+                f"<td><form method='post' action='/unsubscribe' style='margin:0'>"
+                f"<input type='hidden' name='email' value='{html.escape(sub['email'])}'>"
+                f"<button class='btn'>Ta bort</button></form></td></tr>"
+            )
+        out.append("</table>")
+        if pending:
+            out.append(
+                f"<details style='margin-top:8px'><summary class='meta'>Väntar på bekräftelse ({len(pending)})</summary>"
+                "<table><tr><th>Adress</th><th>Bekräftelse skickad</th></tr>"
+            )
+            for p in pending:
+                out.append(f"<tr><td>{html.escape(p['email'])}</td><td>{_fmt_short(p['requested_at'])}</td></tr>")
+            out.append(f"</table><p class='meta'>Obekräftade tas bort efter {config.CONFIRM_DAYS} dagar.</p></details>")
+        if logs:
+            out.append("<details style='margin-top:8px'><summary class='meta'>Senaste händelser i brevlådan</summary><table>")
+            for l in logs:
+                out.append(f"<tr><td>{_fmt_short(l['at'])}</td><td>{html.escape(l['sender'] or '')}</td><td>{html.escape(l['action'] or '')}</td></tr>")
+            out.append("</table></details>")
+    out.append("<h2>Flöden</h2><table><tr><th>Källa</th><th>Status</th><th>Artiklar</th><th>Kontrollerad</th></tr>")
+    for f in feeds:
+        st = "<span class='ok'>OK</span>" if f["ok"] else f"<span class='err'>Fel: {html.escape(f['error'] or '')}</span>"
+        out.append(
+            f"<tr><td><a href='{html.escape(f['url'])}' target='_blank'>{html.escape(f['source'])}</a></td>"
+            f"<td>{st}</td><td>{f['items']}</td><td>{_fmt_short(f['last_checked'])}</td></tr>"
+        )
+    out.append("</table>")
+    return _page("Status – Nyheter", "".join(out))

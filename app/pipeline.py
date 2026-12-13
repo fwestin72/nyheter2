@@ -1,0 +1,317 @@
+import datetime as dt
+import json
+import logging
+import re
+import threading
+
+import anthropic
+
+from . import config, db
+from . import mailer
+from .fetch import article_body, fetch_feeds
+
+log = logging.getLogger("nyhetsapp.pipeline")
+_lock = threading.Lock()
+
+CLUSTER_SYSTEM = (
+    "Du är nyhetsredaktör för en privat svensk nyhetssammanfattning. Du får en lista med "
+    "artiklar från svenska och internationella medier från de senaste timmarna."
+)
+
+CLUSTER_PROMPT = """Gruppera artiklar som handlar om SAMMA händelse och välj ut de {n} viktigaste händelserna (färre bara om det verkligen inte finns {n} relevanta händelser).
+
+Riktlinjer:
+- Prioritera betydelse för en svensk läsare och hur många olika källor som rapporterar.
+- Ta med Sverige, Europa och Världen om det finns viktiga nyheter där; Ekonomi vid stora ekonominyheter.
+- Hoppa över sport, nöje, väder och småhändelser om de inte är av mycket stor betydelse.
+- Viktiga svenska nyheter får tas med även om bara svenska källor rapporterar.
+- Varje händelse: 1–8 artikel-id, och bara artiklar som verkligen handlar om just den händelsen.
+
+En händelse = en specifik sak som hänt (t.ex. "Regeringen presenterar ny migrationslag" eller "Jordbävning i Japan"), INTE ett helt ämnesområde eller land. Flera händelser kan ha samma sektion.
+
+Svara ENDAST med {n} rader, en per händelse, viktigast först, i formatet
+Sektion | kort beskrivning av händelsen | id, id, id
+där Sektion är Sverige, Europa, Världen eller Ekonomi. Ingen numrering, ingen annan text. Exempel:
+Europa | EU-toppmöte enas om nytt Ukrainastöd | 12, 45, 101
+Sverige | Riksbanken lämnar räntan oförändrad | 7, 33
+Europa | Regeringskris i Frankrike | 88, 90, 140
+Världen | Vapenvila i Gaza bryts | 201, 204, 230, 260
+
+Artiklar (id | källa (region) | rubrik — ingress):
+{articles}"""
+
+WRITE_SYSTEM = (
+    "Du skriver nyhetstexter på svenska för en privat nyhetssammanfattning. Skriv alltid med "
+    "egna ord i saklig ton. Återge aldrig källornas meningar ordagrant och spekulera inte."
+)
+
+WRITE_PROMPT = """Skriv en nyhet på svenska om händelsen som artiklarna nedan beskriver.
+
+Krav:
+- Rubrik: kort svensk rubrik (högst ca 10 ord).
+- Text: 3–5 meningar, högst ca 90 ord. Det viktigaste först, sedan bakgrund. Ett stycke räcker oftast.
+- Skriv flytande och utan upprepningar. Skriv INTE "Enligt X" i varje mening; källorna listas separat under nyheten.
+- Nämn en källa vid namn bara när det verkligen behövs: när källorna motsäger varandra, eller när en viktig eller osäker uppgift bara kommer från en källa. Högst en eller två gånger per text.
+- Hitta inte på något som inte står i artiklarna.
+
+Svara ENDAST i exakt detta format, utan annan text:
+RUBRIK: <rubriken>
+TEXT:
+<texten>
+
+{articles}"""
+
+
+def _client():
+    return anthropic.Anthropic()  # läser ANTHROPIC_API_KEY från miljön
+
+
+def _error_info(ex):
+    """Feltyp och felkod från API:ts felsvar (fungerar även med äldre SDK-versioner)."""
+    err = (getattr(ex, "body", None) or {})
+    if isinstance(err, dict):
+        err = err.get("error", err)
+    else:
+        err = {}
+    etype = getattr(ex, "type", None) or err.get("type")
+    code = getattr(ex, "error_code", None) or (err.get("details") or {}).get("error_code")
+    return etype, code
+
+
+def billing_problem(ex):
+    """Returnerar en förklaring om felet beror på slut på krediter eller nådd utgiftsgräns, annars None.
+
+    Känns igen på statuskod, feltyp och felkod, aldrig på feltexten (den kan ändras).
+    """
+    if not isinstance(ex, anthropic.APIStatusError):
+        return None
+    etype, code = _error_info(ex)
+    if code == "enforced_spend_limit_reached":
+        return "Månadsgränsen för utgifter i Claude Console är nådd."
+    if ex.status_code == 402 or etype == "billing_error":
+        return "Krediterna på Claude-kontot är slut (eller så finns ett betalningsproblem)."
+    return None
+
+
+def _billing_alert(conn, run_id, reason, ex):
+    """Mejlar MAIL_TO en gång per avbrott: inget nytt larm om förra körningen också stoppades av detta."""
+    conn.execute("UPDATE runs SET billing_error=1 WHERE id=?", (run_id,))
+    conn.commit()
+    prev = conn.execute(
+        "SELECT billing_error FROM runs WHERE id < ? AND status != 'running' ORDER BY id DESC LIMIT 1", (run_id,)
+    ).fetchone()
+    if prev and prev["billing_error"]:
+        return "larm redan skickat"
+    to = mailer.fixed_recipients()
+    if not (mailer.enabled() and to):
+        return "inget larm skickat (mejl är inte konfigurerat)"
+    text = (
+        f"Nyhetsappen kunde inte köra: {reason}\n\n"
+        f"Felet från API:t: {str(ex)[:300]}\n\n"
+        "Fyll på krediter eller höj gränsen i Claude Console (Settings → Billing / Limits) "
+        "och klicka sedan på Uppdatera nu i appen.\n\n"
+        "Nästa larm skickas först efter att en körning har lyckats igen."
+    )
+    try:
+        for addr in to:
+            mailer.send_simple(addr, "Nyhetsappen: Claude-krediterna är slut", text)
+        return f"larm mejlat till {', '.join(to)}"
+    except Exception as mail_ex:  # noqa: BLE001
+        log.exception("Larmmejlet kunde inte skickas")
+        return f"larmmejlet kunde inte skickas: {mail_ex}"
+
+
+def _thinking_off(m):
+    """Stänger av modellens förtänkande så att hela utrymmet går till själva svaret."""
+    if "haiku" in m or "sonnet-5-0" in m or m.endswith("sonnet-5"):
+        return {"thinking": {"type": "disabled"}}
+    if "sonnet-5-5" in m:
+        return {"thinking": {"type": "between_tools"}}
+    return {}
+
+
+def _ask(client, model, system, prompt, max_tokens, usage, think=False):
+    msg = client.messages.create(
+        model=model,
+        max_tokens=max_tokens,
+        system=system,
+        messages=[{"role": "user", "content": prompt}],
+        extra_body={} if think else _thinking_off(model),
+    )
+    usage["in"] += msg.usage.input_tokens
+    usage["out"] += msg.usage.output_tokens
+    text = "".join(b.text for b in msg.content if b.type == "text")
+    if not text.strip():
+        raise RuntimeError(f"Tomt svar från modellen (stop_reason={msg.stop_reason})")
+    return text
+
+
+def _parse_json(text):
+    text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.MULTILINE).strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    return json.loads(text[start : end + 1], strict=False)
+
+
+LINE_RE = re.compile(
+    r"^[\s\d.):*#|\-]*\**(Sverige|Europa|Världen|Varlden|Ekonomi)\b(.*)$",
+    re.MULTILINE | re.IGNORECASE,
+)
+SECTION_NAMES = {"sverige": "Sverige", "europa": "Europa", "världen": "Världen", "varlden": "Världen", "ekonomi": "Ekonomi"}
+
+
+def _parse_clusters(text):
+    clusters = []
+    for m in LINE_RE.finditer(text):
+        rest = m.group(2)
+        id_part = rest.rsplit("|", 1)[-1] if "|" in rest else rest
+        ids = []
+        for x in re.findall(r"\b\d+\b", id_part):
+            if int(x) not in ids:
+                ids.append(int(x))
+        if ids:
+            clusters.append({"section": SECTION_NAMES[m.group(1).lower()], "article_ids": ids[:8]})
+    return clusters
+
+
+def _parse_story(text):
+    m = re.search(r"RUBRIK:\s*(.+?)\s*\n\s*TEXT:\s*\n?(.*)", text, re.DOTALL)
+    if not m:
+        raise ValueError("oväntat format")
+    rubrik = m.group(1).strip().strip("*#\"").strip()
+    body = m.group(2).strip()
+    if not rubrik or len(body) < 40:
+        raise ValueError("rubrik eller text saknas")
+    return {"rubrik": rubrik, "text": body}
+
+
+def _recent_articles(conn):
+    cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=config.HOURS_BACK)).isoformat(timespec="seconds")
+    rows = conn.execute(
+        "SELECT * FROM articles WHERE published >= ? ORDER BY published DESC LIMIT 500", (cutoff,)
+    ).fetchall()
+    return {r["id"]: r for r in rows}
+
+
+def send_run(conn, run_id, recipients=None):
+    from .inbox import recipients as all_recipients
+
+    run = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+    stories = conn.execute("SELECT * FROM stories WHERE run_id=? ORDER BY rank", (run_id,)).fetchall()
+    to = recipients if recipients is not None else all_recipients(conn)
+    if not to:
+        return "inga mottagare"
+    failed = mailer.send(run, stories, to)
+    if failed:
+        return f"mejl till {len(to) - len(failed)} av {len(to)} (fel: {', '.join(failed)})"
+    return f"mejl skickat till {len(to)}"
+
+
+def is_running() -> bool:
+    return _lock.locked()
+
+
+def run_once():
+    if not _lock.acquire(blocking=False):
+        log.info("En körning pågår redan.")
+        return
+    conn = db.connect()
+    usage = {"in": 0, "out": 0}
+    run_id = conn.execute(
+        "INSERT INTO runs(started_at, status) VALUES (?, 'running')", (db.now_utc(),)
+    ).lastrowid
+    conn.commit()
+    try:
+        feeds = config.load_feeds()
+        log.info("Hämtar %d flöden", len(feeds))
+        fetch_feeds(conn, feeds, config.HOURS_BACK)
+
+        articles = _recent_articles(conn)
+        if len(articles) < 5:
+            raise RuntimeError(f"För få artiklar hittades ({len(articles)}). Se Status-sidan.")
+
+        client = _client()
+        listing = "\n".join(
+            f"{a['id']} | {a['source']} ({a['region']}) | {a['title']} — {(a['summary'] or '')[:200]}"
+            for a in articles.values()
+        )
+        cluster_text = _ask(client, config.CLUSTER_MODEL, CLUSTER_SYSTEM, CLUSTER_PROMPT.format(n=config.MAX_STORIES, articles=listing), 16000, usage, think=True)
+        conn.execute("UPDATE runs SET debug=? WHERE id=?", (cluster_text[:8000], run_id))
+        conn.commit()
+        clusters = _parse_clusters(cluster_text)
+        if not clusters:
+            raise RuntimeError(f"Kunde inte tolka grupperingen. Svar: {cluster_text[:300]}")
+
+        rank = 0
+        first_error = None
+        for c in clusters[: config.MAX_STORIES]:
+            ids = [i for i in c.get("article_ids", []) if i in articles]
+            if not ids:
+                continue
+            # Välj artiklar från olika källor i första hand
+            chosen_ids, seen = [], set()
+            for i in ids:
+                if articles[i]["source"] not in seen:
+                    chosen_ids.append(i)
+                    seen.add(articles[i]["source"])
+            for i in ids:
+                if i not in chosen_ids:
+                    chosen_ids.append(i)
+            chosen = [articles[i] for i in chosen_ids[: config.MAX_ARTICLES_PER_STORY]]
+
+            parts = []
+            for n, a in enumerate(chosen, 1):
+                body = article_body(conn, a)
+                parts.append(
+                    f"--- Artikel {n}: {a['source']} ({a['region']})\nRubrik: {a['title']}\nText: {body}"
+                )
+            raw = ""
+            try:
+                raw = _ask(client, config.WRITE_MODEL, WRITE_SYSTEM, WRITE_PROMPT.format(articles="\n\n".join(parts)), 2500, usage)
+                story = _parse_story(raw)
+            except Exception as ex:  # noqa: BLE001
+                if billing_problem(ex):
+                    raise  # ingen idé att fortsätta med nästa nyhet
+                log.warning("Kunde inte skriva nyhet: %s | svar: %s", ex, raw[:300])
+                first_error = first_error or f"{ex} | svar: {raw[:200]}"
+                continue
+
+            section = c.get("section") if c.get("section") in config.SECTIONS else "Världen"
+            sources = [{"source": articles[i]["source"], "url": articles[i]["url"], "title": articles[i]["title"]} for i in ids]
+            rank += 1
+            conn.execute(
+                "INSERT INTO stories(run_id, rank, section, headline, body, sources) VALUES (?,?,?,?,?,?)",
+                (run_id, rank, section, story.get("rubrik", "").strip(), story.get("text", "").strip(), json.dumps(sources, ensure_ascii=False)),
+            )
+            conn.commit()
+
+        if rank == 0:
+            raise RuntimeError(f"Inga nyheter kunde skrivas. Första felet: {first_error}")
+        message = f"{rank} nyheter från {len(articles)} artiklar ({len(clusters)} händelser i grupperingen)"
+        conn.execute(
+            "UPDATE runs SET finished_at=?, status='ok', message=?, input_tokens=?, output_tokens=? WHERE id=?",
+            (db.now_utc(), message, usage["in"], usage["out"], run_id),
+        )
+        conn.commit()
+        if mailer.enabled():
+            try:
+                message += " · " + send_run(conn, run_id)
+            except Exception as ex:  # noqa: BLE001
+                log.exception("Mejlet kunde inte skickas")
+                message += f" · MEJLFEL: {ex}"[:300]
+            conn.execute("UPDATE runs SET message=? WHERE id=?", (message, run_id))
+        db.cleanup(conn)
+    except Exception as ex:  # noqa: BLE001
+        log.exception("Körningen misslyckades")
+        message = str(ex)[:500]
+        reason = billing_problem(ex)
+        if reason:
+            message = f"{reason} · {_billing_alert(conn, run_id, reason, ex)} · {message}"[:800]
+        conn.execute(
+            "UPDATE runs SET finished_at=?, status='error', message=?, input_tokens=?, output_tokens=? WHERE id=?",
+            (db.now_utc(), message, usage["in"], usage["out"], run_id),
+        )
+    finally:
+        conn.commit()
+        conn.close()
+        _lock.release()

@@ -1,0 +1,306 @@
+# Nyhetsappen – utvecklardokumentation
+
+Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
+
+Senast uppdaterad: 13 december 2026 (version 13).
+
+---
+
+## 1. Vad appen gör
+
+Appen körs i en Docker-container på en QNAP-NAS i hemnätet (port **8091**) och gör följande vid varje schemalagd körning:
+
+1. Hämtar RSS-flöden från ett 25-tal redaktioner i Sverige, Norden, Europa, USA, Mellanöstern och Asien.
+2. Låter Claude gruppera artiklar som handlar om samma händelse och välja ut de 15 viktigaste.
+3. Låter Claude skriva en egen kort text på svenska för varje händelse, med källänkar.
+4. Sparar resultatet i SQLite och visar det på en webbsida.
+5. Mejlar sammanfattningen till fasta mottagare och prenumeranter.
+
+Läget i dag:
+- Körningar sker kl. **07:15 och 17:15**.
+- Brevlådan för prenumerationer läses 30 minuter innan, kl. **06:45 och 16:45**.
+- Mejlen skickas via SMTP från en egen adress (`MAIL_FROM`). Samma brevlåda läses via POP3 för prenumerationer.
+- Lokala uppgifter om den egna driftmiljön (servrar, adresser) hålls utanför repot, i en fil som git ignorerar (`LOKALT.md`).
+
+---
+
+## 2. Filöversikt
+
+```
+nyhetsapp/
+├── app/
+│   ├── __init__.py      tom, gör app/ till ett Python-paket
+│   ├── config.py        all konfiguration, läses från miljövariabler (.env)
+│   ├── db.py            SQLite-schema, anslutning, städning
+│   ├── fetch.py         hämtar RSS-flöden och artikeltext
+│   ├── pipeline.py      huvudflödet: hämta → gruppera → skriva → spara → mejla
+│   ├── mailer.py        bygger och skickar nyhetsmejlet (HTML + text) via SMTP
+│   ├── inbox.py         läser brevlådan via POP3, hanterar subscribe/unsubscribe
+│   └── main.py          FastAPI-webbserver, schemaläggare, webbsidor
+├── feeds.txt            lista över RSS-flöden (Källa | Region | URL)
+├── requirements.txt     Python-paket
+├── requirements-dev.txt Python-paket för tester (pytest)
+├── pytest.ini           pytest-inställningar
+├── tests/               automatiska tester (se avsnitt 8)
+├── .github/workflows/   GitHub Actions: kör testerna vid pull requests
+├── Dockerfile           bygger imagen (python:3.12-slim)
+├── docker-compose.yml   container, port 8091→8080, volymer
+├── .env.example         mall för .env (API-nyckel, tider, mejl)
+├── README.md            installation och användning
+└── UTVECKLING.md        det här dokumentet
+```
+
+På NAS:en ligger allt i `/share/Container/nyhetsapp/`. Där finns också:
+- `.env`: riktiga inställningar och hemligheter. **Filen ska heta exakt `.env`**, med punkt. Den versioneras inte.
+- `data/nyheter.db`: SQLite-databasen, monterad som `/data` i containern.
+
+---
+
+## 3. Arkitektur och flöde
+
+```
+   APScheduler (i main.py)
+     ├─ 06:45, 16:45 ─→ inbox.check()        läs POP3, hantera subscribe/unsubscribe
+     └─ 07:15, 17:15 ─→ pipeline.run_once()
+                           │
+                           ├─ fetch.fetch_feeds()        RSS → tabellen articles
+                           ├─ _recent_articles()          senaste HOURS_BACK timmarna (max 500)
+                           ├─ Claude: gruppering           1 anrop, med tänkande
+                           ├─ _parse_clusters()           radformat → lista med händelser
+                           ├─ för varje händelse (≤15):
+                           │    ├─ fetch.article_body()  hämtar brödtext (cachas i db)
+                           │    ├─ Claude: skriv nyhet   1 anrop, utan tänkande
+                           │    └─ spara i tabellen stories
+                           └─ send_run() → mailer.send() ett mejl per mottagare
+```
+
+Allt körs i en enda process: uvicorn med FastAPI och en `BackgroundScheduler`. Ett lås (`threading.Lock`) hindrar två körningar från att gå samtidigt. Knappen **Uppdatera nu** startar `run_once()` i en egen tråd.
+
+---
+
+## 4. Modulerna i detalj
+
+### config.py
+Läser alla inställningar från miljön. Viktigt:
+- `RUN_TIMES` tolkas till en lista med `(timme, minut)`.
+- `SECTIONS = ["Sverige", "Europa", "Världen", "Ekonomi"]` styr både giltiga sektioner och visningsordningen.
+- `load_feeds()` läser `feeds.txt` vid varje körning. En ny källa kräver alltså ingen omstart av koden, men eftersom filen är monterad som en enskild fil kan Docker behöva `--force-recreate` för att se en ny version.
+
+### db.py
+Tabeller:
+
+| Tabell | Innehåll |
+|---|---|
+| `articles` | id, source, region, url (unik), title, summary (RSS-ingress), published, fetched_at, body (hämtad brödtext, cache) |
+| `runs` | id, started_at, finished_at, status (running/ok/error), message, input_tokens, output_tokens, debug (Claudes råa grupperingssvar), billing_error (1 om körningen stoppades av slut på krediter eller utgiftsgräns) |
+| `stories` | id, run_id, rank, section, headline, body, sources (JSON-lista med source/url/title) |
+| `feed_status` | url, source, last_checked, ok, items, error |
+| `subscribers` | email, subscribed_at (bara bekräftade adresser) |
+| `pending_subscribers` | email, code, requested_at (väntar på bekräftelse, rensas efter `CONFIRM_DAYS`) |
+| `inbox_log` | id, at, sender, action |
+
+Alla tider sparas som ISO 8601 i UTC (`...+00:00`) och konverteras till svensk tid först när de visas.
+
+`init()` skapar tabellerna och lägger till kolumnen `runs.debug` om den saknas, eftersom den kom till i efterhand. Använd samma mönster (`PRAGMA table_info` följt av `ALTER TABLE`) vid framtida schemaändringar.
+
+`cleanup()` tar bort artiklar äldre än 7 dagar och körningar äldre än 30 dagar.
+
+### fetch.py
+- Hämtar med `httpx` och en webbläsarlik User-Agent. Vissa sajter blockerar annars, och Euronews krävde `Accept: */*`.
+- Bara poster från de senaste `HOURS_BACK` timmarna sparas, högst 30 per flöde.
+- `article_body()` hämtar artikelsidan och extraherar text med `trafilatura`, max 4 000 tecken. Om texten blir kortare än 200 tecken, till exempel på grund av betalvägg, används RSS-ingressen i stället. Resultatet cachas i `articles.body`.
+- Flöden som tas bort ur `feeds.txt` rensas från `feed_status`.
+
+### pipeline.py
+Kärnan. Två promptar:
+
+**CLUSTER_PROMPT**, grupperingen. Claude får en lista `id | källa (region) | rubrik — ingress` och svarar med en rad per händelse:
+```
+Sektion | kort beskrivning av händelsen | id, id, id
+```
+- Anropet körs **med** tänkande (`think=True`) och `max_tokens=16000`.
+- `_parse_clusters()` är medvetet förlåtande. Den tål numrering, fetstil, kolon i stället för `|` och avklippta svar. Artikel-id:n tas efter sista `|`, så att siffror i beskrivningen inte tolkas som id:n. Högst 8 id per händelse.
+
+**WRITE_PROMPT**, en nyhet. Claude får 1–4 artiklar, med olika källor i första hand, och svarar:
+```
+RUBRIK: ...
+TEXT:
+...
+```
+- Körs **utan** tänkande och med `max_tokens=2500`.
+- Kraven är 3–5 meningar och högst cirka 90 ord. "Enligt X" används bara vid motstridiga uppgifter eller uppgifter från en enda källa.
+- Källänkarna byggs av koden från de faktiska artiklarna, aldrig av modellen. Därför kan länkarna inte vara påhittade.
+
+**Larm när krediterna är slut.** `billing_problem(ex)` känner igen två fel från API:t:
+- 402 `billing_error`: krediterna är slut eller det finns ett betalningsproblem.
+- 429 med felkoden `enforced_spend_limit_reached`: månadsgränsen i Console är nådd.
+
+Felen känns igen på statuskod, feltyp och felkod, aldrig på feltexten, eftersom den kan ändras. Ett sådant fel i skrivsteget avbryter körningen direkt, i stället för att nyheten hoppas över som vid andra fel. `_billing_alert()` sätter `runs.billing_error=1` och mejlar adresserna i `MAIL_TO`, aldrig prenumeranterna. Om förra körningen också stoppades av samma orsak skickas inget nytt larm. Nästa larm kommer alltså först efter att en körning har lyckats igen. Det finns inget API för att läsa av saldot i förväg, så appen kan bara larma när det redan är slut.
+
+`_thinking_off(model)` väljer rätt sätt att stänga av tänkandet för den modell som används i steget, se avsnitt 6. Grupperingen använder `CLUSTER_MODEL` och skrivandet `WRITE_MODEL`.
+
+### mailer.py
+- `_build()` skapar ämnesrad, textversion och HTML-version. HTML:en har inline-CSS eftersom mejlprogram ignorerar `<style>`.
+- Källor från samma redaktion slås ihop, till exempel "El País ¹ ² ³".
+- `send()` skickar **ett separat mejl per mottagare** över en SMTP-anslutning, så att ingen ser någon annans adress. Mejlen får rubrikerna `List-Unsubscribe` och `Auto-Submitted: auto-generated`.
+- `send_simple()` skickar välkomst- och avslutsbekräftelser.
+
+### inbox.py
+- Läser brevlådan via POP3 (`POP3_SECURITY`: `starttls`, `ssl` eller `none`) och **raderar alla lästa mejl**.
+- Kommandot letas efter i ämnesraden och de tre första textraderna. Citerade rader (`>`) och rader längre än 60 tecken räknas inte. Unsubscribe kontrolleras först eftersom ordet innehåller "subscribe".
+  - Ord för unsubscribe: `unsubscribe`, `avsluta`, `avprenumerera`, `stop`, `stopp`.
+  - Ord för subscribe: `subscribe`, `prenumerera`, `starta`.
+- Följande ignoreras:
+  - mejl från den egna adressen
+  - avsändare som mailer-daemon, postmaster eller noreply
+  - mejl med `Auto-Submitted`, `X-Autoreply`, `X-Autorespond` eller `Precedence: bulk/junk/list`
+  - frånvaromeddelanden, som känns igen på ämnesraden ("Automatiskt svar", "Out of Office" och liknande)
+  - mejl utan känt kommando
+
+  Ignorerade mejl får inget svar, för att undvika studsar och loopar.
+- **Dubbel bekräftelse (version 13).** En prenumeration gäller först när adressägaren har svarat på ett bekräftelsemejl. Appen har ingen publik webbsida, så bekräftelsen sker med ett svar i stället för en länk.
+  1. "subscribe" lägger adressen i `pending_subscribers` med en slumpad kod på 6 tecken. Ett mejl med ämnesraden "Bekräfta att du vill få Nyheter (kod ABC123)" skickas.
+  2. Ett svar vars ämnesrad innehåller rätt kod, från samma adress och inom `CONFIRM_DAYS` dagar, flyttar adressen till `subscribers`. Då skickas också välkomstmejlet. Koden letas efter innan kommandoorden, så ett svar som råkar innehålla "avsluta" bekräftar ändå.
+  3. Fel kod, en annan avsändare eller en utgången kod ignoreras utan svar.
+- **Skydd mot att fylla en främlings brevlåda:**
+  - Varje adress får högst ett bekräftelsemejl per `CONFIRM_DAYS`.
+  - Högst `MAX_PENDING` adresser kan vänta på bekräftelse samtidigt.
+  - Den som redan prenumererar får inget nytt mejl vid "subscribe".
+  - "unsubscribe" ger bara ett svarsmejl om adressen faktiskt prenumererade.
+- Inkorgen läses bara före varje utskick (`POP3_MINUTES_BEFORE`). En bekräftelse kan därför ta upp till ett halvt dygn, om man inte klickar på **Kontrollera nu** på Status-sidan.
+- `MAX_SUBSCRIBERS` (standard 50) är ett skydd mot missbruk.
+- Prenumeranter som fanns före version 13 räknas som bekräftade.
+- `recipients()` returnerar adresserna i `MAIL_TO` plus prenumeranterna, utan dubbletter.
+
+### main.py
+Webbsidor och funktioner:
+
+| Väg | Funktion |
+|---|---|
+| `GET /` | senaste sammanfattningen, eller `?run=<id>` för en äldre |
+| `POST /run` | startar en körning direkt |
+| `GET /status` | körningar, tokenförbrukning, Claudes grupperingssvar, prenumeranter, flödesstatus |
+| `POST /mail-test` | skickar senaste sammanfattningen **bara** till `MAIL_TO` |
+| `POST /inbox-check` | läser brevlådan direkt |
+| `POST /unsubscribe` | tar bort en prenumerant (formulärfältet `email`) |
+
+HTML byggs med f-strängar och `html.escape()`, utan mallmotor. Sidan har stöd för mörkt läge via `prefers-color-scheme`.
+
+---
+
+## 5. Konfiguration (.env)
+
+| Variabel | Standard | Betydelse |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | – | API-nyckel från console.anthropic.com. Faktureras separat från Claude-prenumerationen. |
+| `CLAUDE_MODEL` | `claude-haiku-5-5` | Standardmodell för båda stegen. Alternativet `claude-sonnet-5-5` ger bättre svenska men kostar ungefär tre gånger så mycket. |
+| `CLUSTER_MODEL` | = `CLAUDE_MODEL` | Modell för grupperingen. Rekommenderat: `claude-haiku-5-5`. |
+| `WRITE_MODEL` | = `CLAUDE_MODEL` | Modell för att skriva nyheterna. Rekommenderat: `claude-sonnet-5-5`. |
+| `RUN_TIMES` | `07:15,17:15` | Körtider i svensk tid. |
+| `HOURS_BACK` | `12` | Hur gamla artiklar som tas med. |
+| `MAX_STORIES` | `15` | Antal nyheter per körning. |
+| `MAX_ARTICLES_PER_STORY` | `4` | Antal artiklar som skickas till Claude per nyhet. |
+| `SMTP_HOST/PORT/SECURITY/USER/PASSWORD` | `587`, `starttls` | Utgående mejl. |
+| `MAIL_FROM` | – | Avsändare, till exempel `Nyheter <nyheter@example.com>` |
+| `MAIL_TO` | – | Fasta mottagare, kommaseparerade. |
+| `APP_URL` | tom | Lämnas tom. Annars läggs en länk till appen i mejlets fot. |
+| `POP3_HOST/PORT/SECURITY` | `110`, `starttls` | Lämnas tomt för att stänga av prenumerationsfunktionen. |
+| `POP3_USER/PASSWORD` | samma som SMTP | |
+| `POP3_MINUTES_BEFORE` | `30` | Hur långt före varje utskick brevlådan läses. |
+| `MAX_SUBSCRIBERS` | `50` | |
+| `CONFIRM_DAYS` | `7` | Hur länge en bekräftelsekod gäller. |
+| `MAX_PENDING` | `20` | Högst så många obekräftade prenumerationer samtidigt. |
+
+Ändringar i `.env` kräver `docker compose up -d --force-recreate`.
+
+---
+
+## 6. Lärdomar och fallgropar
+
+Det här gick fel under utvecklingen. Läs avsnittet innan du ändrar i pipeline.py.
+
+1. **Claude Haiku 5.5 och Sonnet 5.5 tänker som standard.** Tänkandet räknas mot `max_tokens`, och om utrymmet tar slut blir svaret tomt eller avklippt. Det var orsaken till de tre första misslyckade körningarna. Så här ska tänkandet styras:
+   - Haiku 5.5: `thinking: {"type": "disabled"}`.
+   - Sonnet 5.5: `thinking: {"type": "between_tools"}`. Sonnet 5.5 avvisar `disabled` med fel 400.
+   - Opus 5.5: tänkandet kan inte stängas av.
+   - Logiken finns i `_thinking_off()` och skickas via `extra_body`. Vid byte till en ny modell, kontrollera vad den accepterar i dokumentationen på https://platform.claude.com/docs/en/build-with-claude/thinking.
+2. **Be inte modellen om JSON med långa texter.** Styckebrytningar i JSON-strängar gav ogiltig JSON, och avklippta svar gick inte att tolka. Radbaserade format som tolkas med förlåtande reguljära uttryck fungerar mycket bättre.
+3. **"Upp till 15" tolkades snålt.** Utan tänkande valde Haiku bara 2 nyheter. Skriv exakt antal och förklara med exempel vad en "händelse" är. Haiku slog annars ihop allt per sektion, vilket gav 3 jättenyheter.
+4. **Spara modellens råsvar.** Kolumnen `runs.debug` och rutan **Claudes grupperingssvar** på statussidan gjorde det möjligt att se vad som faktiskt hände.
+5. **Filen ska heta `.env`.** När den hette `env` ignorerades den helt. File Station och Windows döljer filer som börjar med punkt, så använd `ls -la` i SSH för att se dem.
+6. **Port 8090 används av vinkällarappen,** därför använder den här appen 8091.
+7. **Flöden som inte fungerar:**
+   - Guardian svarar 403 på anrop från servrar.
+   - Euronews svarade 406.
+   - NHK:s engelska flöde gav 404 och det japanska 0 artiklar.
+   - AP och Reuters har inga öppna RSS-flöden.
+   - Ersättare som fungerar: Sky News och Japan Times.
+8. **POP3 på port 110** kräver STLS-stöd i mejlservern för kryptering. Om det inte fungerar är det bättre att öppna 995 och använda `ssl` än att välja `none`.
+
+---
+
+## 7. Kostnad
+
+En körning med 15 nyheter och Haiku 5.5 drar ungefär 85 000–90 000 tokens in och 10 000–11 000 ut. Två körningar per dag blir några tior i månaden. Den exakta förbrukningen syns på statussidan, och det faktiska beloppet i Claude Console. Sätt en utgiftsgräns i Console under Settings → Limits.
+
+---
+
+## 8. Utveckla och testa
+
+**Lokalt utan Docker:**
+```
+pip install -r requirements.txt
+export DB_PATH=./data/nyheter.db FEEDS_FILE=./feeds.txt ANTHROPIC_API_KEY=...
+uvicorn app.main:app --port 8091
+```
+
+**Automatiska tester:** testerna ligger i `tests/` och körs med pytest:
+```
+pip install -r requirements-dev.txt
+python -m pytest -v
+```
+- De körs utan nätverk, API-nyckel och SMTP.
+- `tests/conftest.py` byter ut `pipeline.fetch_feeds`, `pipeline.article_body` och `mailer._smtp` mot falska versioner.
+- API:t testas med det riktiga Anthropic-SDK:t mot en falsk HTTP-server (`MockTransport`). Felsvar som 402 och 429 tolkas därför exakt som i drift.
+- Fixturen `app` ger varje test en egen tom databas. `app.api(gruppering, skrivning)` styr vad API:t svarar, och `app.run()` kör en körning och returnerar raden i `runs`.
+- Nya tester skrivs på samma sätt. Samma metod fungerar för `poplib.POP3` i `inbox.py`.
+
+**GitHub Actions:** `.github/workflows/tests.yml` kör testerna med Python 3.12 vid varje pull request och vid push till `main`. Resultatet syns i pull requesten. Observera att Anthropic-SDK:t 2.x använder `httpx2` i stället för `httpx`, och att `requirements.txt` inte låser versionen.
+
+**Driftsätta en ny version på NAS:en:**
+1. Ersätt `app/` och vid behov `feeds.txt` och `requirements.txt` i `/share/Container/nyhetsapp/`. Rör inte `.env` och `data/`.
+2. Kör `docker compose up -d --build --force-recreate`.
+3. Klicka på **Uppdatera nu** och kontrollera statussidan.
+
+**Loggar:** `docker logs nyhetsapp --tail 100`
+
+---
+
+## 9. Idéer för framtiden
+
+- **Undvika upprepningar mellan körningar:** skicka med föregående körnings rubriker till grupperingen, så att samma händelse inte kommer tillbaka om inget nytt har hänt, eller så att den markeras som "uppdatering".
+- **Sektioner per prenumerant,** till exempel bara Sverige och Europa.
+- **Sökning** i tidigare nyheter.
+- **Fler källor:** AP och Reuters via deras API:er eller via Google News RSS per sajt.
+- **Hälsokontroll:** mejla `MAIL_TO` om en körning misslyckas eller om många flöden ger fel. Larm när krediterna är slut finns sedan version 11.
+- **Skydd av webbsidan** med enkel inloggning, om den någon gång ska nås utanför hemnätet.
+
+---
+
+## 10. Versionshistorik
+
+| Version | Ändring |
+|---|---|
+| 1 | Första versionen: RSS, gruppering och skrivande via JSON, webbsida, statussida. Porten ändrades därefter från 8090 till 8091. |
+| 2 | JSON tolkas med `strict=False` (styckebrytningar), webbläsarlika headers |
+| 3 | Radformat i stället för JSON |
+| 4 | Tänkandet avstängt (grundorsaken till tomma och avklippta svar) |
+| 5 | "Exakt 15", förlåtande tolkning, felsökningsvy för grupperingssvaret |
+| 6 | En rad per händelse med beskrivning, tänkande påslaget i grupperingen |
+| 7 | Kortare texter, sammanslagna källor, Sky News och Japan Times |
+| 8 | Mejlutskick via SMTP, testmejl |
+| 9 | Prenumeration via subscribe/unsubscribe (POP3), ett mejl per mottagare, brevlådan läses 30 min före utskick |
+| 10 | Separata modeller per steg: `CLUSTER_MODEL` (Haiku) och `WRITE_MODEL` (Sonnet), 13 december 2026 |
+| 11 | Larmmejl till `MAIL_TO` när krediterna är slut eller utgiftsgränsen är nådd, ett per avbrott, 13 december 2026 |
+| 12 | Automatiska tester med pytest i `tests/`, körs av GitHub Actions vid varje pull request, 13 december 2026 |
+| 13 | Dubbel bekräftelse för prenumerationer. Personliga uppgifter borttagna ur repot inför publicering. 13 december 2026 |

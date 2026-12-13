@@ -1,0 +1,63 @@
+# Nyhetsapp – världens nyheter sammanfattade på svenska
+
+Appen hämtar RSS-flöden från ett 25-tal redaktioner flera gånger per dag. Artiklar om samma händelse slås ihop, och Claude skriver en egen svensk text för varje nyhet. Källorna listas med länkar under varje nyhet.
+
+## Installation på QNAP (Container Station)
+
+1. **Kopiera mappen** `nyhetsapp` till NAS:en med File Station, t.ex. till `/share/Container/nyhetsapp`.
+2. **Skapa filen `.env`**: kopiera `.env.example` till `.env` och klistra in din API-nyckel efter `ANTHROPIC_API_KEY=`.
+   Nyckeln ska bara finnas i den här filen, aldrig i chattar, mejl eller liknande.
+3. **Slå på SSH** om det inte redan är på: Kontrollpanelen → Nätverks- och filtjänster → Telnet/SSH.
+4. **Logga in och starta**:
+   ```
+   ssh admin@<qnap-ip>
+   cd /share/Container/nyhetsapp
+   docker compose up -d --build
+   ```
+   (På äldre Container Station heter kommandot `docker-compose`.)
+   Containern dyker sedan upp i Container Station och startar automatiskt när NAS:en startar om.
+5. **Öppna** `http://<qnap-ip>:8091` och klicka på **Uppdatera nu**. Första körningen tar några minuter.
+
+## Användning
+
+- **Startsidan** visar den senaste sammanfattningen. Tidigare sammanfattningar väljer du i rullistan (de sparas i 30 dagar).
+- **Status** visar körningar, tokenförbrukning för månaden och vilka flöden som fungerar.
+- **Ändra källor**: redigera `feeds.txt` och kör sedan `docker compose restart`.
+- **Ändra tider, modell eller antal nyheter**: redigera `.env` och kör sedan `docker compose up -d --force-recreate`.
+- **Uppdatera koden**: ersätt filerna och kör `docker compose up -d --build`.
+
+## Mejlutskick
+
+Efter varje lyckad körning kan appen mejla sammanfattningen till dig. Fyll i SMTP-raderna i `.env` (se `.env.example`):
+
+- `SMTP_HOST`: din mejlserver, t.ex. det namn Outlook använder för utgående post
+- `SMTP_PORT=587` och `SMTP_SECURITY=starttls`
+- `SMTP_USER` och `SMTP_PASSWORD`: samma inloggning som Outlook använder för att skicka
+- `MAIL_FROM` och `MAIL_TO`: avsändare och mottagare
+
+Kör sedan `docker compose up -d` och klicka på **Skicka testmejl** på Status-sidan. Om något är fel står felet där.
+Om ett utskick misslyckas visas det i Info-kolumnen för körningen, men nyheterna finns kvar på webbsidan.
+
+## Prenumeration via mejl
+
+Fyll i `POP3_HOST` i `.env` (normalt samma server som `SMTP_HOST`). Appen läser då brevlådan för avsändaradressen 30 minuter före varje utskick:
+
+- Den som mejlar **subscribe** (eller "prenumerera") får ett bekräftelsemejl.
+- Först när mottagaren svarar på bekräftelsemejlet läggs adressen till och ett välkomstmejl skickas. Ingen kan alltså anmäla någon annans adress. Den som inte svarar får inga fler mejl, och förfrågan tas bort efter 7 dagar.
+- Den som mejlar **unsubscribe** (eller "avsluta") tas bort och får en bekräftelse.
+- Ordet räcker i ämnesraden eller på första raden i mejlet. Autosvar, studsar och annat ignoreras.
+- Alla lästa mejl raderas från brevlådan.
+
+Varje mottagare får ett eget mejl, så ingen ser någon annans adress. Mejlen har en avregistreringslänk.
+Adresserna i `MAIL_TO` får alltid mejl. Prenumeranterna och de som väntar på bekräftelse syns på Status-sidan. Där kan du också ta bort prenumeranter eller kontrollera brevlådan direkt, vilket är bra om någon väntar på att bekräftelsen ska gå igenom.
+
+## Kostnad
+
+Varje körning består av ett anrop som grupperar artiklarna och ungefär ett anrop per nyhet. Hur många tokens som går åt syns på Status-sidan, och det exakta beloppet ser du i Claude Console.
+Sätt gärna en månadsgräns för utgifterna i Console (Settings → Limits) så att det aldrig kan bli dyrt av misstag.
+Om krediterna tar slut eller månadsgränsen nås stoppas körningen, och adresserna i `MAIL_TO` får ett larmmejl (ett per avbrott). Saldot går inte att läsa av i förväg, så håll koll på det i Console under Settings → Billing.
+`claude-haiku-5-5` är billigast. Byt till `claude-sonnet-5-5` om du vill ha bättre texter.
+
+## Säkerhet
+
+Öppna inte port 8091 mot internet. Appen saknar inloggning och är tänkt att bara användas i ditt hemnätverk eller via VPN.
