@@ -1,0 +1,12 @@
+# Vakten: körs på en ANNAN NAS än appen och mejlar MAIL_TO om appen slutar fungera.
+# Starta med: docker compose -f docker-compose.watchdog.yml up -d --build
+# .env behöver bara WATCH_URL, SMTP_* och MAIL_FROM/MAIL_TO (ingen API-nyckel).
+services:
+  nyhetsvakt:
+    build: .
+    container_name: nyhetsvakt
+    restart: unless-stopped
+    command: ["python", "-m", "app.watchdog"]
+    env_file: .env
+    volumes:
+      - ./data:/data

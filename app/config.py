@@ -2,7 +2,7 @@ import os
 
 # Appens version. Räkna upp vid varje ny version och lägg till en rad i versionshistoriken i UTVECKLING.md
 # (ett test kontrollerar att de stämmer överens).
-VERSION = "19"
+VERSION = "20"
 
 TZ = "Europe/Stockholm"
 DB_PATH = os.getenv("DB_PATH", "/data/nyheter.db")
@@ -60,6 +60,13 @@ MAIL_TO = os.getenv("MAIL_TO", "")
 APP_URL = os.getenv("APP_URL", "")
 # Hälsokontroll: larma MAIL_TO om minst så här många procent av flödena gav fel i en körning
 FEED_ALERT_PERCENT = int(os.getenv("FEED_ALERT_PERCENT", "30"))
+
+# Vakten (python -m app.watchdog), körs på en annan maskin och övervakar appen via /health
+WATCH_URL = os.getenv("WATCH_URL", "")                                     # t.ex. http://<nas>:8091
+WATCH_INTERVAL_MINUTES = int(os.getenv("WATCH_INTERVAL_MINUTES", "10"))   # så här ofta kontrolleras appen
+WATCH_DOWN_MINUTES = int(os.getenv("WATCH_DOWN_MINUTES", "20"))           # larm när appen inte svarat så här länge
+WATCH_GRACE_MINUTES = int(os.getenv("WATCH_GRACE_MINUTES", "45"))         # larm när en körning inte startat så här länge efter utsatt tid
+WATCH_STATE_FILE = os.getenv("WATCH_STATE_FILE", "/data/watchdog.json")
 
 # Prenumeration via mejl: appen läser brevlådan med POP3 (lämna POP3_HOST tomt för att stänga av)
 POP3_HOST = os.getenv("POP3_HOST", "")
