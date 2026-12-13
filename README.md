@@ -1,6 +1,6 @@
 # Nyhetsapp – världens nyheter sammanfattade på svenska
 
-Appen hämtar RSS-flöden från drygt 30 redaktioner flera gånger per dag. Artiklar om samma händelse slås ihop, och Claude skriver en egen svensk text för varje nyhet. Källorna listas med länkar under varje nyhet.
+Appen hämtar RSS-flöden från drygt 30 redaktioner flera gånger per dag. Artiklar om samma händelse slås ihop, och Claude skriver en egen svensk text för varje nyhet. Källorna listas med länkar under varje nyhet. En händelse som redan har skickats kommer bara tillbaka om något väsentligt nytt har hänt, och märks då med "Uppdatering".
 
 ## Installation på QNAP (Container Station)
 

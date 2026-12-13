@@ -71,7 +71,12 @@ def _build(run, stories):
         t += [f"== {section.upper()} ==", ""]
         for s in items:
             paras = [p.strip() for p in s["body"].split("\n\n") if p.strip()]
-            h.append(f"<h3 style='font-size:18px;line-height:1.3;margin:18px 0 6px'>{html.escape(s['headline'])}</h3>")
+            top = "18px"
+            if s["update_of"]:
+                h.append("<div style='font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;"
+                         "color:#1f5fa8;margin:18px 0 2px'>Uppdatering</div>")
+                top = "0"
+            h.append(f"<h3 style='font-size:18px;line-height:1.3;margin:{top} 0 6px'>{html.escape(s['headline'])}</h3>")
             h += [f"<p style='margin:0 0 8px'>{html.escape(p)}</p>" for p in paras]
             parts, tparts = [], []
             for name, links in _group_sources(s["sources"]).items():
@@ -84,7 +89,7 @@ def _build(run, stories):
                     parts.append(f"{html.escape(name)} <sup>{nums}</sup>")
                 tparts += [f"  {name}: {u}" for u, _ in links]
             h.append(f"<div style='font-size:13px;color:#6b6a66'>Källor: {' · '.join(parts)}</div>")
-            t += [s["headline"], "", "\n\n".join(paras), "", "Källor:", *tparts, "", ""]
+            t += [("[Uppdatering] " if s["update_of"] else "") + s["headline"], "", "\n\n".join(paras), "", "Källor:", *tparts, "", ""]
 
     footer = "Sammanfattat av Claude från svenska och internationella medier."
     if config.POP3_HOST and own_address():

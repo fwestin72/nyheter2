@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 13 december 2026 (version 17).
+Senast uppdaterad: 13 december 2026 (version 18).
 
 ---
 
@@ -94,7 +94,7 @@ Tabeller:
 |---|---|
 | `articles` | id, source, region, url (unik), title, summary (RSS-ingress), published, fetched_at, body (hämtad brödtext, cache) |
 | `runs` | id, started_at, finished_at, status (running/ok/error), message, input_tokens, output_tokens, debug (Claudes råa grupperingssvar), billing_error (1 om körningen stoppades av slut på krediter eller utgiftsgräns), health (hälsokontrollens problem i körningen: `error`, `feeds` eller båda, kommaseparerade; tomt om allt var bra) |
-| `stories` | id, run_id, rank, section, headline, body, sources (JSON-lista med source/url/title) |
+| `stories` | id, run_id, rank, section, headline, body, sources (JSON-lista med source/url/title), update_of (id för nyheten i förra utskicket som den här uppdaterar, annars tomt) |
 | `feed_status` | url, source, last_checked, ok, items, error |
 | `subscribers` | email, subscribed_at (bara bekräftade adresser) |
 | `pending_subscribers` | email, code, requested_at (väntar på bekräftelse, rensas efter `CONFIRM_DAYS`) |
@@ -131,6 +131,13 @@ TEXT:
 - Körs **utan** tänkande och med `max_tokens=2500`.
 - Kraven är 3–5 meningar och högst cirka 90 ord. "Enligt X" används bara vid motstridiga uppgifter eller uppgifter från en enda källa.
 - Källänkarna byggs av koden från de faktiska artiklarna, aldrig av modellen. Därför kan länkarna inte vara påhittade.
+
+**Undvika upprepningar.** Tidsfönstret på 12 timmar gör att samma stora händelse annars kan komma tillbaka i nästa utskick.
+- `_previous_stories()` hämtar nyheterna från den senaste lyckade körningen. `_previous_block()` lägger in dem i CLUSTER_PROMPT som en numrerad lista (`nr | sektion | rubrik`), med instruktionen att inte ta med en händelse igen om inget väsentligt nytt har hänt.
+- Har något väsentligt nytt hänt börjar Claude beskrivningen med `(uppdatering av N)`. `_parse_clusters()` känner igen markeringen (`UPDATE_RE`) och tar bort den innan artikel-id:n läses, så att N inte tolkas som ett id. Ett nummer som inte finns i listan ignoreras, och nyheten blir då en vanlig nyhet.
+- För en uppdatering får WRITE_PROMPT den tidigare rubriken och texten (`UPDATE_BLOCK`), och instruktionen att börja med det nya.
+- `stories.update_of` pekar på den tidigare nyheten. Webben och mejlet visar etiketten **Uppdatering** ovanför rubriken.
+- Startas en körning manuellt strax efter en annan undviks händelserna från den, eftersom den räknas som förra utskicket.
 
 **Larm när krediterna är slut.** `billing_problem(ex)` känner igen två fel från API:t:
 - 402 `billing_error`: krediterna är slut eller det finns ett betalningsproblem.
@@ -293,7 +300,6 @@ python -m pytest -v
 
 ## 9. Idéer för framtiden
 
-- **Undvika upprepningar mellan körningar:** skicka med föregående körnings rubriker till grupperingen, så att samma händelse inte kommer tillbaka om inget nytt har hänt, eller så att den markeras som "uppdatering".
 - **Sektioner per prenumerant,** till exempel bara Sverige och Europa.
 - **Sökning** i tidigare nyheter.
 - **Fler källor:** AP och Reuters via deras API:er eller via Google News RSS per sajt.
@@ -323,3 +329,4 @@ python -m pytest -v
 | 15 | Appens version visas på statussidan (`config.VERSION`), 13 december 2026 |
 | 16 | Gränsen för antal artiklar i grupperingen höjd från 500 till 800 och inställbar (`MAX_ARTICLES`), med en markering på statussidan när den nås. Nio nya källor: Africanews, Daily Maverick och Premium Times (Afrika), El País América, MercoPress och Agência Brasil (Latinamerika), Dagens industri, CNBC World och Financial Times (ekonomi), 13 december 2026 |
 | 17 | Brevlådan läses en gång i timmen (`POP3_CHECK_MINUTES`) i stället för 30 minuter före varje utskick, 13 december 2026 |
+| 18 | Undvika upprepningar: förra utskickets nyheter skickas med till grupperingen, och en händelse som tas med igen märks som **Uppdatering** och skrivs med fokus på det nya, 13 december 2026 |

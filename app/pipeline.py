@@ -36,7 +36,7 @@ Europa | EU-toppmöte enas om nytt Ukrainastöd | 12, 45, 101
 Sverige | Riksbanken lämnar räntan oförändrad | 7, 33
 Europa | Regeringskris i Frankrike | 88, 90, 140
 Världen | Vapenvila i Gaza bryts | 201, 204, 230, 260
-
+{previous}
 Artiklar (id | källa (region) | rubrik — ingress):
 {articles}"""
 
@@ -53,13 +53,32 @@ Krav:
 - Skriv flytande och utan upprepningar. Skriv INTE "Enligt X" i varje mening; källorna listas separat under nyheten.
 - Nämn en källa vid namn bara när det verkligen behövs: när källorna motsäger varandra, eller när en viktig eller osäker uppgift bara kommer från en källa. Högst en eller två gånger per text.
 - Hitta inte på något som inte står i artiklarna.
-
+{update}
 Svara ENDAST i exakt detta format, utan annan text:
 RUBRIK: <rubriken>
 TEXT:
 <texten>
 
 {articles}"""
+
+PREVIOUS_BLOCK = """
+Läsarna har redan fått förra sammanfattningen. Den innehöll dessa händelser (nr | sektion | rubrik):
+{items}
+
+Undvik upprepningar:
+- Ta INTE med en händelse från listan ovan om inget väsentligt nytt har hänt sedan dess, även om många källor fortfarande skriver om den. Välj hellre andra händelser.
+- Har det hänt något väsentligt nytt (till exempel ett beslut, ett utfall eller en tydlig vändning) får händelsen tas med. Börja då beskrivningen med "(uppdatering av N)", där N är numret i listan ovan. Exempel:
+Europa | (uppdatering av 3) EU-ländernas regeringschefer godkänner Ukrainastödet | 12, 45
+"""
+
+UPDATE_BLOCK = """
+Det här är en UPPDATERING. Läsarna har redan fått följande nyhet om händelsen:
+Rubrik: {headline}
+Text: {body}
+
+- Börja med det som är nytt sedan dess. Rubriken ska beskriva det nya.
+- Upprepa inte det läsarna redan vet; högst en kort mening bakgrund.
+"""
 
 
 def _client():
@@ -205,6 +224,7 @@ def _parse_json(text):
     return json.loads(text[start : end + 1], strict=False)
 
 
+UPDATE_RE = re.compile(r"\(?\s*uppdatering\s+av\s+(?:nr\.?\s*)?(\d+)\s*\)?", re.IGNORECASE)
 LINE_RE = re.compile(
     r"^[\s\d.):*#|\-]*\**(Sverige|Europa|Världen|Varlden|Ekonomi)\b(.*)$",
     re.MULTILINE | re.IGNORECASE,
@@ -216,13 +236,20 @@ def _parse_clusters(text):
     clusters = []
     for m in LINE_RE.finditer(text):
         rest = m.group(2)
+        upd = UPDATE_RE.search(rest)
+        if upd:
+            rest = rest[: upd.start()] + rest[upd.end():]  # numret får inte tolkas som artikel-id
         id_part = rest.rsplit("|", 1)[-1] if "|" in rest else rest
         ids = []
         for x in re.findall(r"\b\d+\b", id_part):
             if int(x) not in ids:
                 ids.append(int(x))
         if ids:
-            clusters.append({"section": SECTION_NAMES[m.group(1).lower()], "article_ids": ids[:8]})
+            clusters.append({
+                "section": SECTION_NAMES[m.group(1).lower()],
+                "article_ids": ids[:8],
+                "update_of_rank": int(upd.group(1)) if upd else None,
+            })
     return clusters
 
 
@@ -235,6 +262,24 @@ def _parse_story(text):
     if not rubrik or len(body) < 40:
         raise ValueError("rubrik eller text saknas")
     return {"rubrik": rubrik, "text": body}
+
+
+def _previous_stories(conn, run_id):
+    """Nyheterna i den senaste lyckade körningen före run_id, som {rank: rad}."""
+    prev = conn.execute(
+        "SELECT id FROM runs WHERE id < ? AND status='ok' ORDER BY id DESC LIMIT 1", (run_id,)
+    ).fetchone()
+    if not prev:
+        return {}
+    rows = conn.execute("SELECT * FROM stories WHERE run_id=? ORDER BY rank", (prev["id"],)).fetchall()
+    return {r["rank"]: r for r in rows}
+
+
+def _previous_block(previous):
+    if not previous:
+        return ""
+    items = "\n".join(f"{rank} | {r['section']} | {r['headline']}" for rank, r in previous.items())
+    return PREVIOUS_BLOCK.format(items=items)
 
 
 def _recent_articles(conn):
@@ -284,11 +329,12 @@ def run_once():
             raise RuntimeError(f"För få artiklar hittades ({len(articles)}). Se Status-sidan.")
 
         client = _client()
+        previous = _previous_stories(conn, run_id)
         listing = "\n".join(
             f"{a['id']} | {a['source']} ({a['region']}) | {a['title']} — {(a['summary'] or '')[:200]}"
             for a in articles.values()
         )
-        cluster_text = _ask(client, config.CLUSTER_MODEL, CLUSTER_SYSTEM, CLUSTER_PROMPT.format(n=config.MAX_STORIES, articles=listing), 16000, usage, think=True)
+        cluster_text = _ask(client, config.CLUSTER_MODEL, CLUSTER_SYSTEM, CLUSTER_PROMPT.format(n=config.MAX_STORIES, previous=_previous_block(previous), articles=listing), 16000, usage, think=True)
         conn.execute("UPDATE runs SET debug=? WHERE id=?", (cluster_text[:8000], run_id))
         conn.commit()
         clusters = _parse_clusters(cluster_text)
@@ -318,9 +364,12 @@ def run_once():
                 parts.append(
                     f"--- Artikel {n}: {a['source']} ({a['region']})\nRubrik: {a['title']}\nText: {body}"
                 )
+            prev_story = previous.get(c.get("update_of_rank"))
+            update = UPDATE_BLOCK.format(headline=prev_story["headline"], body=prev_story["body"]) if prev_story else ""
             raw = ""
             try:
-                raw = _ask(client, config.WRITE_MODEL, WRITE_SYSTEM, WRITE_PROMPT.format(articles="\n\n".join(parts)), 2500, usage)
+                prompt = WRITE_PROMPT.format(update=update, articles="\n\n".join(parts))
+                raw = _ask(client, config.WRITE_MODEL, WRITE_SYSTEM, prompt, 2500, usage)
                 story = _parse_story(raw)
             except Exception as ex:  # noqa: BLE001
                 if billing_problem(ex):
@@ -333,8 +382,9 @@ def run_once():
             sources = [{"source": articles[i]["source"], "url": articles[i]["url"], "title": articles[i]["title"]} for i in ids]
             rank += 1
             conn.execute(
-                "INSERT INTO stories(run_id, rank, section, headline, body, sources) VALUES (?,?,?,?,?,?)",
-                (run_id, rank, section, story.get("rubrik", "").strip(), story.get("text", "").strip(), json.dumps(sources, ensure_ascii=False)),
+                "INSERT INTO stories(run_id, rank, section, headline, body, sources, update_of) VALUES (?,?,?,?,?,?,?)",
+                (run_id, rank, section, story.get("rubrik", "").strip(), story.get("text", "").strip(),
+                 json.dumps(sources, ensure_ascii=False), prev_story["id"] if prev_story else None),
             )
             conn.commit()
 
