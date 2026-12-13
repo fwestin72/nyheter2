@@ -50,12 +50,12 @@ def test_utgiftsgrans_i_skrivsteget_avbryter_direkt(app):
     assert "Månadsgränsen" in r["message"]
 
 
-def test_vanligt_api_fel_ger_inget_larm(app):
+def test_vanligt_api_fel_ger_inget_kreditlarm(app):
     app.api(ok(CLUSTER_OK), BAD_REQUEST)
     r = app.run()
     assert r["status"] == "error"
     assert r["billing_error"] == 0
-    assert app.sent == []
+    assert ALERT not in app.sent  # men ett hälsolarm, se test_health.py
     assert app.calls.count("write") == 3  # nyheterna hoppas över en i taget som förut
     assert "Inga nyheter kunde skrivas" in r["message"]
 
@@ -68,5 +68,6 @@ def test_gammal_databas_uppgraderas(monkeypatch, tmp_path):
         conn.execute("INSERT INTO runs(status, message) VALUES ('ok', 'gammal')")
     db.init()
     with db.connect() as conn:
-        row = conn.execute("SELECT debug, billing_error FROM runs WHERE id=1").fetchone()
+        row = conn.execute("SELECT debug, billing_error, health FROM runs WHERE id=1").fetchone()
     assert row["billing_error"] == 0
+    assert row["health"] is None

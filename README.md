@@ -56,6 +56,8 @@ Adresserna i `MAIL_TO` får alltid mejl. Prenumeranterna och de som väntar på 
 Varje körning består av ett anrop som grupperar artiklarna och ungefär ett anrop per nyhet. Hur många tokens som går åt syns på Status-sidan, och det exakta beloppet ser du i Claude Console.
 Sätt gärna en månadsgräns för utgifterna i Console (Settings → Limits) så att det aldrig kan bli dyrt av misstag.
 Om krediterna tar slut eller månadsgränsen nås stoppas körningen, och adresserna i `MAIL_TO` får ett larmmejl (ett per avbrott). Saldot går inte att läsa av i förväg, så håll koll på det i Console under Settings → Billing.
+
+Adresserna i `MAIL_TO` får också ett larmmejl om en körning misslyckas av något annat skäl, eller om minst 30 % av nyhetsflödena ger fel (gränsen ändras med `FEED_ALERT_PERCENT`). Även det kommer en gång per avbrott: nästa larm om samma problem skickas först när det har varit borta.
 `claude-haiku-5-5` är billigast. Byt till `claude-sonnet-5-5` om du vill ha bättre texter.
 
 ## Säkerhet

@@ -52,6 +52,8 @@ SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 MAIL_FROM = os.getenv("MAIL_FROM", "")
 MAIL_TO = os.getenv("MAIL_TO", "")
 APP_URL = os.getenv("APP_URL", "")
+# Hälsokontroll: larma MAIL_TO om minst så här många procent av flödena gav fel i en körning
+FEED_ALERT_PERCENT = int(os.getenv("FEED_ALERT_PERCENT", "30"))
 
 # Prenumeration via mejl: appen läser brevlådan med POP3 (lämna POP3_HOST tomt för att stänga av)
 POP3_HOST = os.getenv("POP3_HOST", "")

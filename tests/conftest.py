@@ -96,6 +96,22 @@ class App:
         monkeypatch.setattr(pipeline, "fetch_feeds", _fake_fetch)
         monkeypatch.setattr(pipeline, "article_body", lambda conn, a: "Brödtext om händelsen. " * 5)
 
+    def feeds(self, ok_count, failed_count):
+        """Låter hämtningen rapportera så många fungerande respektive trasiga flöden i feed_status."""
+        def fetch(conn, feeds, hours):
+            _fake_fetch(conn, feeds, hours)
+            now = db.now_utc()
+            for i in range(ok_count + failed_count):
+                bad = i >= ok_count
+                conn.execute(
+                    "INSERT OR REPLACE INTO feed_status(url, source, last_checked, ok, items, error) VALUES (?,?,?,?,?,?)",
+                    (f"https://example.invalid/feed{i}", f"Flöde{i}", now, 0 if bad else 1, 0 if bad else 5,
+                     "403 Forbidden" if bad else None),
+                )
+            conn.commit()
+
+        self._mp.setattr(pipeline, "fetch_feeds", fetch)
+
     def api(self, cluster, write):
         """Sätter vad API:t svarar på grupperingsanropet respektive skrivanropen."""
         def handler(request):
