@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 13 december 2026 (version 15).
+Senast uppdaterad: 13 december 2026 (version 16).
 
 ---
 
@@ -10,7 +10,7 @@ Senast uppdaterad: 13 december 2026 (version 15).
 
 Appen körs i en Docker-container på en QNAP-NAS i hemnätet (port **8091**) och gör följande vid varje schemalagd körning:
 
-1. Hämtar RSS-flöden från ett 25-tal redaktioner i Sverige, Norden, Europa, USA, Mellanöstern och Asien.
+1. Hämtar RSS-flöden från drygt 30 redaktioner i Sverige, Norden, Europa, USA, Latinamerika, Afrika, Mellanöstern och Asien, plus några ekonomikällor.
 2. Låter Claude gruppera artiklar som handlar om samma händelse och välja ut de 15 viktigaste.
 3. Låter Claude skriva en egen kort text på svenska för varje händelse, med källänkar.
 4. Sparar resultatet i SQLite och visar det på en webbsida.
@@ -64,7 +64,7 @@ På NAS:en ligger allt i `/share/Container/nyhetsapp/`. Där finns också:
      └─ 07:15, 17:15 ─→ pipeline.run_once()
                            │
                            ├─ fetch.fetch_feeds()        RSS → tabellen articles
-                           ├─ _recent_articles()          senaste HOURS_BACK timmarna (max 500)
+                           ├─ _recent_articles()          senaste HOURS_BACK timmarna (max MAX_ARTICLES)
                            ├─ Claude: gruppering           1 anrop, med tänkande
                            ├─ _parse_clusters()           radformat → lista med händelser
                            ├─ för varje händelse (≤15):
@@ -208,6 +208,7 @@ HTML byggs med f-strängar och `html.escape()`, utan mallmotor. Sidan har stöd 
 | `RUN_TIMES` | `07:15,17:15` | Körtider i svensk tid. |
 | `HOURS_BACK` | `12` | Hur gamla artiklar som tas med. |
 | `MAX_STORIES` | `15` | Antal nyheter per körning. |
+| `MAX_ARTICLES` | `800` | Högst så många artiklar, de nyaste, skickas till grupperingen. Varje artikel kostar cirka 160 tokens. Når en körning gränsen står det i körningens meddelande på statussidan. |
 | `MAX_ARTICLES_PER_STORY` | `4` | Antal artiklar som skickas till Claude per nyhet. |
 | `SMTP_HOST/PORT/SECURITY/USER/PASSWORD` | `587`, `starttls` | Utgående mejl. |
 | `MAIL_FROM` | – | Avsändare, till exempel `Nyheter <nyheter@example.com>` |
@@ -245,6 +246,10 @@ Det här gick fel under utvecklingen. Läs avsnittet innan du ändrar i pipeline
    - NHK:s engelska flöde gav 404 och det japanska 0 artiklar.
    - AP och Reuters har inga öppna RSS-flöden.
    - Ersättare som fungerar: Sky News och Japan Times.
+   - Testade i december 2026 utan att fungera: News24, Mail & Guardian, The East African, El Universal, SvD Näringsliv, Affärsvärlden, Yahoo Finance och Les Echos.
+   - Testa nya flöden inifrån containern på NAS:en. Vissa sajter blockerar servrar men inte vanliga datorer.
+   - Africanews och Financial Times ger bara ingress, eftersom artikelsidorna är blockerade eller ligger bakom betalvägg. De bidrar ändå till grupperingen. Nyheten skrivs då utifrån ingressen och de andra källornas text.
+   - Grupperingen fick tidigare högst 500 artiklar, och vardagskvällarna nådde gränsen redan med 25 flöden. Då föll de äldsta artiklarna bort utan att det märktes. Gränsen är nu `MAX_ARTICLES` (800), och när den nås står det i körningens meddelande. Nås den ofta bör den höjas eller några flöden tas bort.
 8. **POP3 på port 110** kräver STLS-stöd i mejlservern för kryptering. Om det inte fungerar är det bättre att öppna 995 och använda `ssl` än att välja `none`.
 
 ---
@@ -316,3 +321,4 @@ python -m pytest -v
 | 13 | Dubbel bekräftelse för prenumerationer. Personliga uppgifter borttagna ur repot inför publicering. 13 december 2026 |
 | 14 | Hälsokontroll: larmmejl till `MAIL_TO` när en körning misslyckas eller minst 30 % av flödena ger fel, ett per problem och avbrott, 13 december 2026 |
 | 15 | Appens version visas på statussidan (`config.VERSION`), 13 december 2026 |
+| 16 | Gränsen för antal artiklar i grupperingen höjd från 500 till 800 och inställbar (`MAX_ARTICLES`), med en markering på statussidan när den nås. Nio nya källor: Africanews, Daily Maverick och Premium Times (Afrika), El País América, MercoPress och Agência Brasil (Latinamerika), Dagens industri, CNBC World och Financial Times (ekonomi), 13 december 2026 |

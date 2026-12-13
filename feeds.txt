@@ -52,3 +52,21 @@ The Hindu | Indien | https://www.thehindu.com/news/international/feeder/default.
 # NHK gav 0 artiklar
 # NHK | Japan | https://www3.nhk.or.jp/rss/news/cat0.xml
 Japan Times | Japan | https://www.japantimes.co.jp/feed/
+
+# Afrika
+# Africanews ger bara ingress (artikelsidorna svarar 406). Inte fungerande: News24, Mail & Guardian, The East African
+Africanews | Afrika | https://www.africanews.com/feed/rss
+Daily Maverick | Sydafrika | https://www.dailymaverick.co.za/dmrss/
+Premium Times | Nigeria | https://www.premiumtimesng.com/feed
+
+# Latinamerika
+# Infobae och La Nación fungerar men ger många lokala argentinska nyheter. Inte fungerande: El Universal (Mexiko)
+El País América | Latinamerika | https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/america/portada
+MercoPress | Latinamerika | https://en.mercopress.com/rss
+Agência Brasil | Brasilien | https://agenciabrasil.ebc.com.br/rss/ultimasnoticias/feed.xml
+
+# Ekonomi
+# Financial Times ger bara ingress (betalvägg). Inte fungerande: SvD Näringsliv, Affärsvärlden, Yahoo Finance, Les Echos
+Dagens industri | Sverige | https://www.di.se/rss
+CNBC World | USA | https://www.cnbc.com/id/100727362/device/rss/rss.html
+Financial Times | Storbritannien | https://www.ft.com/rss/home

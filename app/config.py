@@ -2,7 +2,7 @@ import os
 
 # Appens version. Räkna upp vid varje ny version och lägg till en rad i versionshistoriken i UTVECKLING.md
 # (ett test kontrollerar att de stämmer överens).
-VERSION = "15"
+VERSION = "16"
 
 TZ = "Europe/Stockholm"
 DB_PATH = os.getenv("DB_PATH", "/data/nyheter.db")
@@ -15,6 +15,8 @@ WRITE_MODEL = os.getenv("WRITE_MODEL", "") or CLAUDE_MODEL      # skrivandet: h�
 HOURS_BACK = int(os.getenv("HOURS_BACK", "12"))
 MAX_STORIES = int(os.getenv("MAX_STORIES", "15"))
 MAX_ARTICLES_PER_STORY = int(os.getenv("MAX_ARTICLES_PER_STORY", "4"))
+# Högst så många artiklar (de nyaste) skickas till grupperingen. Når en körning gränsen syns det på statussidan.
+MAX_ARTICLES = int(os.getenv("MAX_ARTICLES", "800"))
 
 
 def _parse_times(value: str):

@@ -240,7 +240,7 @@ def _parse_story(text):
 def _recent_articles(conn):
     cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=config.HOURS_BACK)).isoformat(timespec="seconds")
     rows = conn.execute(
-        "SELECT * FROM articles WHERE published >= ? ORDER BY published DESC LIMIT 500", (cutoff,)
+        "SELECT * FROM articles WHERE published >= ? ORDER BY published DESC LIMIT ?", (cutoff, config.MAX_ARTICLES)
     ).fetchall()
     return {r["id"]: r for r in rows}
 
@@ -341,6 +341,8 @@ def run_once():
         if rank == 0:
             raise RuntimeError(f"Inga nyheter kunde skrivas. Första felet: {first_error}")
         message = f"{rank} nyheter från {len(articles)} artiklar ({len(clusters)} händelser i grupperingen)"
+        if len(articles) >= config.MAX_ARTICLES:
+            message += f" · artikelgränsen ({config.MAX_ARTICLES}) nådd, äldre artiklar kom inte med"
         conn.execute(
             "UPDATE runs SET finished_at=?, status='ok', message=?, input_tokens=?, output_tokens=? WHERE id=?",
             (db.now_utc(), message, usage["in"], usage["out"], run_id),
