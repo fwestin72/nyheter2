@@ -173,3 +173,59 @@ def test_egna_och_automatiska_avsandare_ignoreras(box):
 def test_okant_kommando_ignoreras(box):
     assert box(mail("anna@example.invalid", "Hej, en fråga")) == []
     assert last_log() == "okänt kommando, ignorerat"
+
+
+# --- Uppkopplingen mot POP3-servern och felhantering ---
+
+class RecordingPOP3:
+    def __init__(self, log, kind, host, port, **kw):
+        self.log = log
+        log.append((kind, host, port))
+
+    def stls(self, context=None):
+        self.log.append("stls")
+
+    def user(self, u):
+        self.log.append(("user", u))
+
+    def pass_(self, p):
+        self.log.append("pass")
+
+
+@pytest.mark.parametrize("security,kind,stls", [("starttls", "POP3", True), ("ssl", "POP3_SSL", False), ("none", "POP3", False)])
+def test_pop3_uppkoppling(monkeypatch, security, kind, stls):
+    log = []
+    monkeypatch.setattr(inbox.poplib, "POP3", lambda h, p, **kw: RecordingPOP3(log, "POP3", h, p))
+    monkeypatch.setattr(inbox.poplib, "POP3_SSL", lambda h, p, **kw: RecordingPOP3(log, "POP3_SSL", h, p))
+    monkeypatch.setattr(config, "POP3_HOST", "pop.example.invalid")
+    monkeypatch.setattr(config, "POP3_PORT", 995)
+    monkeypatch.setattr(config, "POP3_SECURITY", security)
+    monkeypatch.setattr(config, "POP3_USER", "nyheter@example.invalid")
+    inbox._connect()
+    assert log[0] == (kind, "pop.example.invalid", 995)
+    assert ("stls" in log) == stls
+    assert log[-2:] == [("user", "nyheter@example.invalid"), "pass"]
+
+
+def test_brevladan_gar_inte_att_na(app, monkeypatch):
+    monkeypatch.setattr(config, "POP3_HOST", "pop.invalid")
+
+    def down():
+        raise OSError("Connection refused")
+
+    monkeypatch.setattr(inbox, "_connect", down)
+    inbox.check()  # får inte krascha
+    assert inbox.last_status["text"].startswith("Fel: Connection refused")
+
+
+def test_mejl_som_inte_gar_att_hantera_loggas_och_raderas(box, monkeypatch):
+    deleted = []
+    monkeypatch.setattr(FakePOP3, "dele", lambda self, i: deleted.append(i))
+
+    def broken(conn, msg):
+        raise RuntimeError("trasigt")
+
+    monkeypatch.setattr(inbox, "_handle", broken)
+    box(mail("anna@example.invalid", "subscribe"))
+    assert last_log().startswith("fel: trasigt")
+    assert deleted == [1]  # annars skulle samma mejl ge fel vid varje kontroll

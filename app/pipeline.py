@@ -257,7 +257,7 @@ def _parse_story(text):
     m = re.search(r"RUBRIK:\s*(.+?)\s*\n\s*TEXT:\s*\n?(.*)", text, re.DOTALL)
     if not m:
         raise ValueError("oväntat format")
-    rubrik = m.group(1).strip().strip("*#\"").strip()
+    rubrik = m.group(1).strip(" \t*#\"'“”„«»")
     body = m.group(2).strip()
     if not rubrik or len(body) < 40:
         raise ValueError("rubrik eller text saknas")

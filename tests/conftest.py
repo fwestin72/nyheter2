@@ -92,6 +92,7 @@ class App:
         self.sent = []
         self.calls = []
         self.prompts = []  # (typ, prompt) för varje API-anrop
+        self.bodies = []   # (typ, hela JSON-anropet) för varje API-anrop
         self._mp = monkeypatch
         monkeypatch.setattr(mailer, "_smtp", lambda: FakeSMTP(self.sent))
         monkeypatch.setattr(pipeline, "fetch_feeds", _fake_fetch)
@@ -116,10 +117,12 @@ class App:
     def api(self, cluster, write):
         """Sätter vad API:t svarar på grupperingsanropet respektive skrivanropen."""
         def handler(request):
-            prompt = json.loads(request.content)["messages"][0]["content"]
+            body = json.loads(request.content)
+            prompt = body["messages"][0]["content"]
             is_cluster = "Gruppera artiklar" in prompt
             self.calls.append("cluster" if is_cluster else "write")
             self.prompts.append(("cluster" if is_cluster else "write", prompt))
+            self.bodies.append(("cluster" if is_cluster else "write", body))
             return (cluster if is_cluster else write)()
 
         self._mp.setattr(pipeline, "_client", lambda: anthropic.Anthropic(
@@ -130,6 +133,7 @@ class App:
         self.sent.clear()
         self.calls.clear()
         self.prompts.clear()
+        self.bodies.clear()
         pipeline.run_once()
         with db.connect() as conn:
             return dict(conn.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone())

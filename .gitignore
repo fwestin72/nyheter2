@@ -16,3 +16,4 @@ __pycache__/
 # Lokala anteckningar om den egna driftmiljön
 LOKALT.md
 .venv/
+.coverage

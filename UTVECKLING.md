@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 13 december 2026 (version 18).
+Senast uppdaterad: 13 december 2026 (version 19).
 
 ---
 
@@ -280,14 +280,30 @@ uvicorn app.main:app --port 8091
 ```
 pip install -r requirements-dev.txt
 python -m pytest -v
+python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 ```
-- De körs utan nätverk, API-nyckel och SMTP.
+- De körs utan nätverk, API-nyckel och SMTP. Täckningen var 94 % i version 19.
+- En fil per område:
+
+| Fil | Testar |
+|---|---|
+| `test_fetch.py` | RSS-tolkning, tidsgräns, max 30 poster, flödesstatus, headers, artikeltext och fallback till ingressen |
+| `test_claude.py` | `_thinking_off()` per modell, vilka parametrar som skickas, tolkningen av grupperingen och av nyheterna |
+| `test_repeats.py` | Förra utskickets nyheter i grupperingen, uppdateringar |
+| `test_billing.py`, `test_health.py` | Kreditlarmet och hälsokontrollen |
+| `test_articles.py` | Gränsen `MAX_ARTICLES` |
+| `test_inbox.py` | Prenumeration med dubbel bekräftelse, POP3-uppkopplingen och fel |
+| `test_mailer.py` | SMTP-uppkopplingen (starttls/ssl/none), ett mejl per mottagare, mejlrubriker |
+| `test_web.py` | Webbsidorna och knapparna via FastAPI:s testklient (utan schemaläggaren), escaping |
+| `test_schedule.py`, `test_version.py` | Schemat och versionsnumret |
+
 - `tests/conftest.py` byter ut `pipeline.fetch_feeds`, `pipeline.article_body` och `mailer._smtp` mot falska versioner.
 - API:t testas med det riktiga Anthropic-SDK:t mot en falsk HTTP-server (`MockTransport`). Felsvar som 402 och 429 tolkas därför exakt som i drift.
-- Fixturen `app` ger varje test en egen tom databas. `app.api(gruppering, skrivning)` styr vad API:t svarar, och `app.run()` kör en körning och returnerar raden i `runs`. `app.feeds(ok, fel)` låtsas att så många flöden fungerade respektive gav fel, för att testa hälsokontrollen.
-- Nya tester skrivs på samma sätt. Samma metod fungerar för `poplib.POP3` i `inbox.py`.
+- Fixturen `app` ger varje test en egen tom databas. `app.api(gruppering, skrivning)` styr vad API:t svarar, och `app.run()` kör en körning och returnerar raden i `runs`. `app.prompts` och `app.bodies` innehåller vad som skickades till API:t. `app.feeds(ok, fel)` låtsas att så många flöden fungerade respektive gav fel, för att testa hälsokontrollen.
+- `test_fetch.py` kör den riktiga `fetch.py` mot en falsk webbserver (`httpx.MockTransport`). Observera att `fetch.py` använder `httpx`, medan Anthropic-SDK:t använder `httpx2`.
+- Nya tester skrivs på samma sätt.
 
-**GitHub Actions:** `.github/workflows/tests.yml` kör testerna med Python 3.12 vid varje pull request och vid push till `main`. Resultatet syns i pull requesten. Observera att Anthropic-SDK:t 2.x använder `httpx2` i stället för `httpx`, och att `requirements.txt` inte låser versionen.
+**GitHub Actions:** `.github/workflows/tests.yml` kör testerna med Python 3.12 vid varje pull request och vid push till `main`, och visar täckningen per modul i loggen. Resultatet syns i pull requesten. Observera att Anthropic-SDK:t 2.x använder `httpx2` i stället för `httpx`, och att `requirements.txt` inte låser versionen.
 
 **Driftsätta en ny version på NAS:en:**
 1. Ersätt `app/` och vid behov `feeds.txt` och `requirements.txt` i `/share/Container/nyhetsapp/`. Rör inte `.env` och `data/`.
@@ -330,3 +346,4 @@ python -m pytest -v
 | 16 | Gränsen för antal artiklar i grupperingen höjd från 500 till 800 och inställbar (`MAX_ARTICLES`), med en markering på statussidan när den nås. Nio nya källor: Africanews, Daily Maverick och Premium Times (Afrika), El País América, MercoPress och Agência Brasil (Latinamerika), Dagens industri, CNBC World och Financial Times (ekonomi), 13 december 2026 |
 | 17 | Brevlådan läses en gång i timmen (`POP3_CHECK_MINUTES`) i stället för 30 minuter före varje utskick, 13 december 2026 |
 | 18 | Undvika upprepningar: förra utskickets nyheter skickas med till grupperingen, och en händelse som tas med igen märks som **Uppdatering** och skrivs med fokus på det nya, 13 december 2026 |
+| 19 | 69 nya tester (totalt 113, täckning 94 %), bland annat för hämtningen, webbsidan och SMTP/POP3. Rättat: citattecken blev kvar i rubriken när Claude skrev den med fetstil. 13 december 2026 |
