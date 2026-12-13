@@ -2,7 +2,7 @@ import os
 
 # Appens version. Räkna upp vid varje ny version och lägg till en rad i versionshistoriken i UTVECKLING.md
 # (ett test kontrollerar att de stämmer överens).
-VERSION = "16"
+VERSION = "17"
 
 TZ = "Europe/Stockholm"
 DB_PATH = os.getenv("DB_PATH", "/data/nyheter.db")
@@ -67,7 +67,7 @@ POP3_PORT = int(os.getenv("POP3_PORT", "110"))
 POP3_SECURITY = os.getenv("POP3_SECURITY", "starttls").lower()  # starttls | ssl | none
 POP3_USER = os.getenv("POP3_USER", "") or SMTP_USER
 POP3_PASSWORD = os.getenv("POP3_PASSWORD", "") or SMTP_PASSWORD
-POP3_MINUTES_BEFORE = int(os.getenv("POP3_MINUTES_BEFORE", "30"))  # läs brevlådan så här långt före varje utskick
+POP3_CHECK_MINUTES = int(os.getenv("POP3_CHECK_MINUTES", "60"))  # läs brevlådan så här ofta
 MAX_SUBSCRIBERS = int(os.getenv("MAX_SUBSCRIBERS", "50"))
 # Dubbel bekräftelse: en prenumeration gäller först när mottagaren svarat på bekräftelsemejlet
 CONFIRM_DAYS = int(os.getenv("CONFIRM_DAYS", "7"))      # så länge gäller en bekräftelsekod

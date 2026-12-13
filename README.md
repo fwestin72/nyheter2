@@ -40,7 +40,7 @@ Om ett utskick misslyckas visas det i Info-kolumnen för körningen, men nyheter
 
 ## Prenumeration via mejl
 
-Fyll i `POP3_HOST` i `.env` (normalt samma server som `SMTP_HOST`). Appen läser då brevlådan för avsändaradressen 30 minuter före varje utskick:
+Fyll i `POP3_HOST` i `.env` (normalt samma server som `SMTP_HOST`). Appen läser då brevlådan för avsändaradressen en gång i timmen (`POP3_CHECK_MINUTES`):
 
 - Den som mejlar **subscribe** (eller "prenumerera") får ett bekräftelsemejl.
 - Först när mottagaren svarar på bekräftelsemejlet läggs adressen till och ett välkomstmejl skickas. Ingen kan alltså anmäla någon annans adress. Den som inte svarar får inga fler mejl, och förfrågan tas bort efter 7 dagar.
