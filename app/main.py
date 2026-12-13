@@ -71,6 +71,7 @@ article p{margin:0 0 10px}
 table{width:100%;border-collapse:collapse;font-size:14px}
 td,th{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 .err{color:#c0392b}.ok{color:#2e8b57}
+.upd{display:inline-block;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--accent);margin-bottom:4px}
 select{font-size:14px}
 """
 
@@ -104,6 +105,9 @@ def _page(title, body):
 def _paragraphs(text):
     parts = [p.strip() for p in text.split("\n\n") if p.strip()]
     return "".join(f"<p>{html.escape(p)}</p>" for p in parts)
+
+
+UPDATE_LABEL = "<div class='upd'>Uppdatering</div>"
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -169,7 +173,7 @@ def index(run: int | None = None):
                     )
                     srcs.append(f"{html.escape(name)} <sup>{nums}</sup>")
             out.append(
-                f"<article><h3>{html.escape(s['headline'])}</h3>{_paragraphs(s['body'])}"
+                f"<article>{UPDATE_LABEL if s['update_of'] else ''}<h3>{html.escape(s['headline'])}</h3>{_paragraphs(s['body'])}"
                 f"<div class='src'>Källor: {' · '.join(srcs)}</div></article>"
             )
     return _page("Nyheter", "".join(out))
