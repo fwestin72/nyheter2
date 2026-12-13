@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 from fastapi import FastAPI, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
 
@@ -18,11 +19,10 @@ TZ = ZoneInfo(config.TZ)
 scheduler = BackgroundScheduler(timezone=TZ)
 
 
-@asynccontextmanager
-async def lifespan(_app):
-    db.init()
+def schedule_jobs(sched):
+    """Lägger in körningarna (RUN_TIMES) och, om prenumeration är påslagen, läsningen av brevlådan."""
     for h, m in config.RUN_TIMES:
-        scheduler.add_job(
+        sched.add_job(
             pipeline.run_once,
             CronTrigger(hour=h, minute=m, timezone=TZ),
             id=f"run-{h:02d}{m:02d}",
@@ -30,11 +30,16 @@ async def lifespan(_app):
             coalesce=True,
         )
     if inbox.enabled():
-        # Läs brevlådan 30 minuter före varje utskick
-        for h, m in config.RUN_TIMES:
-            total = (h * 60 + m - config.POP3_MINUTES_BEFORE) % (24 * 60)
-            scheduler.add_job(inbox.check, CronTrigger(hour=total // 60, minute=total % 60, timezone=TZ),
-                              id=f"inbox-{h:02d}{m:02d}", misfire_grace_time=1800, coalesce=True)
+        # Läs brevlådan med jämna mellanrum (POP3_CHECK_MINUTES), första gången en minut efter start
+        sched.add_job(inbox.check, IntervalTrigger(minutes=config.POP3_CHECK_MINUTES, timezone=TZ),
+                      id="inbox", next_run_time=dt.datetime.now(TZ) + dt.timedelta(minutes=1),
+                      misfire_grace_time=600, coalesce=True, max_instances=1)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    db.init()
+    schedule_jobs(scheduler)
     scheduler.start()
     yield
     scheduler.shutdown(wait=False)

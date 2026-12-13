@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 13 december 2026 (version 16).
+Senast uppdaterad: 13 december 2026 (version 17).
 
 ---
 
@@ -18,7 +18,7 @@ Appen körs i en Docker-container på en QNAP-NAS i hemnätet (port **8091**) oc
 
 Läget i dag:
 - Körningar sker kl. **07:15 och 17:15**.
-- Brevlådan för prenumerationer läses 30 minuter innan, kl. **06:45 och 16:45**.
+- Brevlådan för prenumerationer läses **en gång i timmen**, första gången en minut efter att appen startat.
 - Mejlen skickas via SMTP från en egen adress (`MAIL_FROM`). Samma brevlåda läses via POP3 för prenumerationer.
 - Lokala uppgifter om den egna driftmiljön (servrar, adresser) hålls utanför repot, i en fil som git ignorerar (`LOKALT.md`).
 
@@ -60,7 +60,7 @@ På NAS:en ligger allt i `/share/Container/nyhetsapp/`. Där finns också:
 
 ```
    APScheduler (i main.py)
-     ├─ 06:45, 16:45 ─→ inbox.check()        läs POP3, hantera subscribe/unsubscribe
+     ├─ varje timme   ─→ inbox.check()        läs POP3, hantera subscribe/unsubscribe
      └─ 07:15, 17:15 ─→ pipeline.run_once()
                            │
                            ├─ fetch.fetch_feeds()        RSS → tabellen articles
@@ -176,7 +176,7 @@ Hälsokontrollen kan inte upptäcka att körningar helt uteblir, till exempel om
   - Högst `MAX_PENDING` adresser kan vänta på bekräftelse samtidigt.
   - Den som redan prenumererar får inget nytt mejl vid "subscribe".
   - "unsubscribe" ger bara ett svarsmejl om adressen faktiskt prenumererade.
-- Inkorgen läses bara före varje utskick (`POP3_MINUTES_BEFORE`). En bekräftelse kan därför ta upp till ett halvt dygn, om man inte klickar på **Kontrollera nu** på Status-sidan.
+- Inkorgen läses en gång i timmen (`POP3_CHECK_MINUTES`). En bekräftelse eller avanmälan tar därför högst en timme, eller går direkt om man klickar på **Kontrollera nu** på Status-sidan. Schemat läggs in av `schedule_jobs()` i main.py, och `inbox.check()` har ett lås så att två kontroller aldrig körs samtidigt.
 - `MAX_SUBSCRIBERS` (standard 50) är ett skydd mot missbruk.
 - Prenumeranter som fanns före version 13 räknas som bekräftade.
 - `recipients()` returnerar adresserna i `MAIL_TO` plus prenumeranterna, utan dubbletter.
@@ -217,7 +217,7 @@ HTML byggs med f-strängar och `html.escape()`, utan mallmotor. Sidan har stöd 
 | `APP_URL` | tom | Lämnas tom. Annars läggs en länk till appen i mejlets fot. |
 | `POP3_HOST/PORT/SECURITY` | `110`, `starttls` | Lämnas tomt för att stänga av prenumerationsfunktionen. |
 | `POP3_USER/PASSWORD` | samma som SMTP | |
-| `POP3_MINUTES_BEFORE` | `30` | Hur långt före varje utskick brevlådan läses. |
+| `POP3_CHECK_MINUTES` | `60` | Hur ofta brevlådan läses, i minuter. Ersätter `POP3_MINUTES_BEFORE` från version 9–16. |
 | `MAX_SUBSCRIBERS` | `50` | |
 | `CONFIRM_DAYS` | `7` | Hur länge en bekräftelsekod gäller. |
 | `MAX_PENDING` | `20` | Högst så många obekräftade prenumerationer samtidigt. |
@@ -322,3 +322,4 @@ python -m pytest -v
 | 14 | Hälsokontroll: larmmejl till `MAIL_TO` när en körning misslyckas eller minst 30 % av flödena ger fel, ett per problem och avbrott, 13 december 2026 |
 | 15 | Appens version visas på statussidan (`config.VERSION`), 13 december 2026 |
 | 16 | Gränsen för antal artiklar i grupperingen höjd från 500 till 800 och inställbar (`MAX_ARTICLES`), med en markering på statussidan när den nås. Nio nya källor: Africanews, Daily Maverick och Premium Times (Afrika), El País América, MercoPress och Agência Brasil (Latinamerika), Dagens industri, CNBC World och Financial Times (ekonomi), 13 december 2026 |
+| 17 | Brevlådan läses en gång i timmen (`POP3_CHECK_MINUTES`) i stället för 30 minuter före varje utskick, 13 december 2026 |
