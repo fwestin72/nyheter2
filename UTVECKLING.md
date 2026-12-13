@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 13 december 2026 (version 14).
+Senast uppdaterad: 13 december 2026 (version 15).
 
 ---
 
@@ -82,6 +82,7 @@ Allt körs i en enda process: uvicorn med FastAPI och en `BackgroundScheduler`. 
 
 ### config.py
 Läser alla inställningar från miljön. Viktigt:
+- `VERSION` är appens versionsnummer och visas på statussidan. Räkna upp det vid varje ny version och lägg till en rad i versionshistoriken (avsnitt 10). `tests/test_version.py` kontrollerar att de stämmer överens.
 - `RUN_TIMES` tolkas till en lista med `(timme, minut)`.
 - `SECTIONS = ["Sverige", "Europa", "Världen", "Ekonomi"]` styr både giltiga sektioner och visningsordningen.
 - `load_feeds()` läser `feeds.txt` vid varje körning. En ny källa kräver alltså ingen omstart av koden, men eftersom filen är monterad som en enskild fil kan Docker behöva `--force-recreate` för att se en ny version.
@@ -279,7 +280,7 @@ python -m pytest -v
 **Driftsätta en ny version på NAS:en:**
 1. Ersätt `app/` och vid behov `feeds.txt` och `requirements.txt` i `/share/Container/nyhetsapp/`. Rör inte `.env` och `data/`.
 2. Kör `docker compose up -d --build --force-recreate`.
-3. Klicka på **Uppdatera nu** och kontrollera statussidan.
+3. Klicka på **Uppdatera nu** och kontrollera statussidan. Där står också vilken appversion som körs.
 
 **Loggar:** `docker logs nyhetsapp --tail 100`
 
@@ -314,3 +315,4 @@ python -m pytest -v
 | 12 | Automatiska tester med pytest i `tests/`, körs av GitHub Actions vid varje pull request, 13 december 2026 |
 | 13 | Dubbel bekräftelse för prenumerationer. Personliga uppgifter borttagna ur repot inför publicering. 13 december 2026 |
 | 14 | Hälsokontroll: larmmejl till `MAIL_TO` när en körning misslyckas eller minst 30 % av flödena ger fel, ett per problem och avbrott, 13 december 2026 |
+| 15 | Appens version visas på statussidan (`config.VERSION`), 13 december 2026 |
