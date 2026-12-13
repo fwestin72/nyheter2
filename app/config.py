@@ -1,5 +1,9 @@
 import os
 
+# Appens version. Räkna upp vid varje ny version och lägg till en rad i versionshistoriken i UTVECKLING.md
+# (ett test kontrollerar att de stämmer överens).
+VERSION = "15"
+
 TZ = "Europe/Stockholm"
 DB_PATH = os.getenv("DB_PATH", "/data/nyheter.db")
 FEEDS_FILE = os.getenv("FEEDS_FILE", "/app/feeds.txt")

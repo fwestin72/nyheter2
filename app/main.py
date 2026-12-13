@@ -221,6 +221,7 @@ def status():
 
     out = [
         "<header><h1>Status</h1><nav><a href='/'>← Nyheter</a></nav></header>",
+        f"<p class='meta'>Appversion: <b>{html.escape(config.VERSION)}</b></p>",
         f"<p class='meta'>Gruppering: {html.escape(config.CLUSTER_MODEL)} · Skrivande: {html.escape(config.WRITE_MODEL)} · Tokens denna månad: "
         f"{tok['i']:,} in / {tok['o']:,} ut</p>".replace(",", " "),
         f"<p class='meta'>Fasta mottagare: {html.escape(config.MAIL_TO) if mailer.enabled() and config.MAIL_TO else 'inga'} "
