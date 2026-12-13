@@ -121,6 +121,58 @@ def _billing_alert(conn, run_id, reason, ex):
         return f"larmmejlet kunde inte skickas: {mail_ex}"
 
 
+def _health_problems(conn, run_id, error):
+    """Problemen i körningen: {"error": text} om den misslyckades, {"feeds": text} om många flöden gav fel."""
+    problems = {}
+    if error:
+        problems["error"] = f"Körningen misslyckades: {error}"
+    run = conn.execute("SELECT started_at FROM runs WHERE id=?", (run_id,)).fetchone()
+    # Bara flöden som kontrollerades i den här körningen räknas
+    feeds = conn.execute(
+        "SELECT source, ok, error FROM feed_status WHERE last_checked >= ? ORDER BY source", (run["started_at"],)
+    ).fetchall()
+    failed = [f for f in feeds if not f["ok"]]
+    if feeds and failed and len(failed) * 100 >= len(feeds) * config.FEED_ALERT_PERCENT:
+        lines = "\n".join(f"- {f['source']}: {(f['error'] or '')[:150]}" for f in failed)
+        problems["feeds"] = f"{len(failed)} av {len(feeds)} flöden gav fel:\n{lines}"
+    return problems
+
+
+def _health_alert(conn, run_id, error):
+    """Mejlar MAIL_TO när en körning misslyckas eller många flöden ger fel.
+
+    Ett larm per problem och avbrott: inget nytt larm om förra körningen hade samma problem.
+    Slut på krediter har ett eget larm (_billing_alert) och räknas inte här.
+    """
+    problems = _health_problems(conn, run_id, error)
+    conn.execute("UPDATE runs SET health=? WHERE id=?", (",".join(sorted(problems)) or None, run_id))
+    conn.commit()
+    if not problems:
+        return None
+    prev = conn.execute(
+        "SELECT health FROM runs WHERE id < ? AND status != 'running' ORDER BY id DESC LIMIT 1", (run_id,)
+    ).fetchone()
+    already = set((prev["health"] or "").split(",")) if prev else set()
+    if all(k in already for k in problems):
+        return "hälsolarm redan skickat"
+    to = mailer.fixed_recipients()
+    if not (mailer.enabled() and to):
+        return "inget hälsolarm skickat (mejl är inte konfigurerat)"
+    text = (
+        "Hälsokontrollen i nyhetsappen hittade problem:\n\n"
+        + "\n\n".join(problems[k] for k in sorted(problems))
+        + "\n\nMer information finns på appens Status-sida.\n\n"
+        "Nästa larm om samma problem skickas först efter en körning där problemet är borta."
+    )
+    try:
+        for addr in to:
+            mailer.send_simple(addr, "Nyhetsappen: problem vid körningen", text)
+        return f"hälsolarm mejlat till {', '.join(to)}"
+    except Exception as mail_ex:  # noqa: BLE001
+        log.exception("Hälsolarmet kunde inte skickas")
+        return f"hälsolarmet kunde inte skickas: {mail_ex}"
+
+
 def _thinking_off(m):
     """Stänger av modellens förtänkande så att hela utrymmet går till själva svaret."""
     if "haiku" in m or "sonnet-5-0" in m or m.endswith("sonnet-5"):
@@ -221,6 +273,7 @@ def run_once():
         "INSERT INTO runs(started_at, status) VALUES (?, 'running')", (db.now_utc(),)
     ).lastrowid
     conn.commit()
+    health_error = None  # felet som hälsokontrollen ska larma om (inte kreditfel, de har eget larm)
     try:
         feeds = config.load_feeds()
         log.info("Hämtar %d flöden", len(feeds))
@@ -307,11 +360,19 @@ def run_once():
         reason = billing_problem(ex)
         if reason:
             message = f"{reason} · {_billing_alert(conn, run_id, reason, ex)} · {message}"[:800]
+        else:
+            health_error = str(ex)[:300]
         conn.execute(
             "UPDATE runs SET finished_at=?, status='error', message=?, input_tokens=?, output_tokens=? WHERE id=?",
             (db.now_utc(), message, usage["in"], usage["out"], run_id),
         )
     finally:
+        try:
+            note = _health_alert(conn, run_id, health_error)
+            if note:
+                conn.execute("UPDATE runs SET message = COALESCE(message, '') || ? WHERE id=?", (f" · {note}", run_id))
+        except Exception:  # noqa: BLE001
+            log.exception("Hälsokontrollen misslyckades")
         conn.commit()
         conn.close()
         _lock.release()

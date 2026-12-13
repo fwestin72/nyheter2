@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 13 december 2026 (version 13).
+Senast uppdaterad: 13 december 2026 (version 14).
 
 ---
 
@@ -92,7 +92,7 @@ Tabeller:
 | Tabell | Innehåll |
 |---|---|
 | `articles` | id, source, region, url (unik), title, summary (RSS-ingress), published, fetched_at, body (hämtad brödtext, cache) |
-| `runs` | id, started_at, finished_at, status (running/ok/error), message, input_tokens, output_tokens, debug (Claudes råa grupperingssvar), billing_error (1 om körningen stoppades av slut på krediter eller utgiftsgräns) |
+| `runs` | id, started_at, finished_at, status (running/ok/error), message, input_tokens, output_tokens, debug (Claudes råa grupperingssvar), billing_error (1 om körningen stoppades av slut på krediter eller utgiftsgräns), health (hälsokontrollens problem i körningen: `error`, `feeds` eller båda, kommaseparerade; tomt om allt var bra) |
 | `stories` | id, run_id, rank, section, headline, body, sources (JSON-lista med source/url/title) |
 | `feed_status` | url, source, last_checked, ok, items, error |
 | `subscribers` | email, subscribed_at (bara bekräftade adresser) |
@@ -136,6 +136,14 @@ TEXT:
 - 429 med felkoden `enforced_spend_limit_reached`: månadsgränsen i Console är nådd.
 
 Felen känns igen på statuskod, feltyp och felkod, aldrig på feltexten, eftersom den kan ändras. Ett sådant fel i skrivsteget avbryter körningen direkt, i stället för att nyheten hoppas över som vid andra fel. `_billing_alert()` sätter `runs.billing_error=1` och mejlar adresserna i `MAIL_TO`, aldrig prenumeranterna. Om förra körningen också stoppades av samma orsak skickas inget nytt larm. Nästa larm kommer alltså först efter att en körning har lyckats igen. Det finns inget API för att läsa av saldot i förväg, så appen kan bara larma när det redan är slut.
+
+**Hälsokontroll.** `_health_alert()` körs i slutet av varje körning, även när den misslyckas, och mejlar adresserna i `MAIL_TO` vid två sorters problem:
+- `error`: körningen misslyckades av något annat skäl än krediterna, till exempel för få artiklar eller att inga nyheter kunde skrivas. Kreditfel har sitt eget larm och räknas inte här, så att det inte blir två mejl.
+- `feeds`: minst `FEED_ALERT_PERCENT` procent av flödena gav fel, även om körningen i övrigt lyckades. Bara flöden som kontrollerades i den aktuella körningen räknas (`feed_status.last_checked` efter körningens start). Mejlet listar de trasiga flödena och deras fel.
+
+Problemen sparas i `runs.health`. Ett larm skickas bara om körningen har ett problem som förra avslutade körningen inte hade. Nästa larm om samma problem kommer alltså först efter en körning där problemet var borta. Ett mejl täcker alla problem i körningen. Resultatet läggs till i körningens meddelande på statussidan. Om hälsokontrollen själv kraschar loggas felet, men körningen påverkas inte.
+
+Hälsokontrollen kan inte upptäcka att körningar helt uteblir, till exempel om containern har stannat.
 
 `_thinking_off(model)` väljer rätt sätt att stänga av tänkandet för den modell som används i steget, se avsnitt 6. Grupperingen använder `CLUSTER_MODEL` och skrivandet `WRITE_MODEL`.
 
@@ -203,6 +211,7 @@ HTML byggs med f-strängar och `html.escape()`, utan mallmotor. Sidan har stöd 
 | `SMTP_HOST/PORT/SECURITY/USER/PASSWORD` | `587`, `starttls` | Utgående mejl. |
 | `MAIL_FROM` | – | Avsändare, till exempel `Nyheter <nyheter@example.com>` |
 | `MAIL_TO` | – | Fasta mottagare, kommaseparerade. |
+| `FEED_ALERT_PERCENT` | `30` | Hälsolarm när minst så här många procent av flödena ger fel i en körning. |
 | `APP_URL` | tom | Lämnas tom. Annars läggs en länk till appen i mejlets fot. |
 | `POP3_HOST/PORT/SECURITY` | `110`, `starttls` | Lämnas tomt för att stänga av prenumerationsfunktionen. |
 | `POP3_USER/PASSWORD` | samma som SMTP | |
@@ -262,7 +271,7 @@ python -m pytest -v
 - De körs utan nätverk, API-nyckel och SMTP.
 - `tests/conftest.py` byter ut `pipeline.fetch_feeds`, `pipeline.article_body` och `mailer._smtp` mot falska versioner.
 - API:t testas med det riktiga Anthropic-SDK:t mot en falsk HTTP-server (`MockTransport`). Felsvar som 402 och 429 tolkas därför exakt som i drift.
-- Fixturen `app` ger varje test en egen tom databas. `app.api(gruppering, skrivning)` styr vad API:t svarar, och `app.run()` kör en körning och returnerar raden i `runs`.
+- Fixturen `app` ger varje test en egen tom databas. `app.api(gruppering, skrivning)` styr vad API:t svarar, och `app.run()` kör en körning och returnerar raden i `runs`. `app.feeds(ok, fel)` låtsas att så många flöden fungerade respektive gav fel, för att testa hälsokontrollen.
 - Nya tester skrivs på samma sätt. Samma metod fungerar för `poplib.POP3` i `inbox.py`.
 
 **GitHub Actions:** `.github/workflows/tests.yml` kör testerna med Python 3.12 vid varje pull request och vid push till `main`. Resultatet syns i pull requesten. Observera att Anthropic-SDK:t 2.x använder `httpx2` i stället för `httpx`, och att `requirements.txt` inte låser versionen.
@@ -282,7 +291,7 @@ python -m pytest -v
 - **Sektioner per prenumerant,** till exempel bara Sverige och Europa.
 - **Sökning** i tidigare nyheter.
 - **Fler källor:** AP och Reuters via deras API:er eller via Google News RSS per sajt.
-- **Hälsokontroll:** mejla `MAIL_TO` om en körning misslyckas eller om många flöden ger fel. Larm när krediterna är slut finns sedan version 11.
+- **Larm när körningar uteblir:** hälsokontrollen körs inuti appen och märker inte om containern har stannat. En extern kontroll, till exempel från NAS:en eller en tjänst som pingar statussidan, skulle täcka det.
 - **Skydd av webbsidan** med enkel inloggning, om den någon gång ska nås utanför hemnätet.
 
 ---
@@ -304,3 +313,4 @@ python -m pytest -v
 | 11 | Larmmejl till `MAIL_TO` när krediterna är slut eller utgiftsgränsen är nådd, ett per avbrott, 13 december 2026 |
 | 12 | Automatiska tester med pytest i `tests/`, körs av GitHub Actions vid varje pull request, 13 december 2026 |
 | 13 | Dubbel bekräftelse för prenumerationer. Personliga uppgifter borttagna ur repot inför publicering. 13 december 2026 |
+| 14 | Hälsokontroll: larmmejl till `MAIL_TO` när en körning misslyckas eller minst 30 % av flödena ger fel, ett per problem och avbrott, 13 december 2026 |

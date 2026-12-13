@@ -54,6 +54,8 @@ def init():
             conn.execute("ALTER TABLE runs ADD COLUMN debug TEXT")
         if "billing_error" not in cols:
             conn.execute("ALTER TABLE runs ADD COLUMN billing_error INTEGER DEFAULT 0")
+        if "health" not in cols:
+            conn.execute("ALTER TABLE runs ADD COLUMN health TEXT")
 
 
 def cleanup(conn):
