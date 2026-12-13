@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 13 december 2026 (version 19).
+Senast uppdaterad: 13 december 2026 (version 20).
 
 ---
 
@@ -36,6 +36,7 @@ nyhetsapp/
 │   ├── pipeline.py      huvudflödet: hämta → gruppera → skriva → spara → mejla
 │   ├── mailer.py        bygger och skickar nyhetsmejlet (HTML + text) via SMTP
 │   ├── inbox.py         läser brevlådan via POP3, hanterar subscribe/unsubscribe
+│   ├── watchdog.py      vakten: övervakar appen från en annan NAS via /health
 │   └── main.py          FastAPI-webbserver, schemaläggare, webbsidor
 ├── feeds.txt            lista över RSS-flöden (Källa | Region | URL)
 ├── requirements.txt     Python-paket
@@ -45,6 +46,7 @@ nyhetsapp/
 ├── .github/workflows/   GitHub Actions: kör testerna vid pull requests
 ├── Dockerfile           bygger imagen (python:3.12-slim)
 ├── docker-compose.yml   container, port 8091→8080, volymer
+├── docker-compose.watchdog.yml  vakten, körs på en annan NAS
 ├── .env.example         mall för .env (API-nyckel, tider, mejl)
 ├── README.md            installation och användning
 └── UTVECKLING.md        det här dokumentet
@@ -188,6 +190,14 @@ Hälsokontrollen kan inte upptäcka att körningar helt uteblir, till exempel om
 - Prenumeranter som fanns före version 13 räknas som bekräftade.
 - `recipients()` returnerar adresserna i `MAIL_TO` plus prenumeranterna, utan dubbletter.
 
+### watchdog.py
+Vakten, som körs på en **annan** maskin än appen med `python -m app.watchdog` (`docker-compose.watchdog.yml`). Appens hälsokontroll i pipeline.py märker inte om containern, NAS:en eller schemaläggaren har stannat, men det gör vakten.
+- Var `WATCH_INTERVAL_MINUTES`:e minut läses `WATCH_URL/health` med `urllib`. Ingen extra beroende behövs.
+- `evaluate()` ger tre sorters problem: `down` (inget svar på `WATCH_DOWN_MINUTES` minuter), `missed` (den senaste körningen som borde ha startat enligt `run_times`, plus `WATCH_GRACE_MINUTES`, har inte startat; en körning en minut före utsatt tid räknas) och `scheduler` (schemaläggaren är stoppad).
+- `check_once()` mejlar `MAIL_TO` när ett nytt problem dyker upp, och mejlar "fungerar igen" när alla problem är borta. Misslyckas mejlet görs ett nytt försök vid nästa kontroll.
+- Tillståndet (`active`, `down_since`) sparas i `WATCH_STATE_FILE`, så att en omstart av vakten inte ger dubbla larm.
+- Vakten använder appens `config` och `mailer`, och behöver samma `SMTP_*`, `MAIL_FROM` och `MAIL_TO`, men ingen API-nyckel och ingen databas.
+
 ### main.py
 Webbsidor och funktioner:
 
@@ -196,6 +206,7 @@ Webbsidor och funktioner:
 | `GET /` | senaste sammanfattningen, eller `?run=<id>` för en äldre |
 | `POST /run` | startar en körning direkt |
 | `GET /status` | körningar, tokenförbrukning, Claudes grupperingssvar, prenumeranter, flödesstatus |
+| `GET /health` | maskinläsbar status för vakten (JSON): version, körtider, schemaläggaren, senaste körningen |
 | `POST /mail-test` | skickar senaste sammanfattningen **bara** till `MAIL_TO` |
 | `POST /inbox-check` | läser brevlådan direkt |
 | `POST /unsubscribe` | tar bort en prenumerant (formulärfältet `email`) |
@@ -221,6 +232,11 @@ HTML byggs med f-strängar och `html.escape()`, utan mallmotor. Sidan har stöd 
 | `MAIL_FROM` | – | Avsändare, till exempel `Nyheter <nyheter@example.com>` |
 | `MAIL_TO` | – | Fasta mottagare, kommaseparerade. |
 | `FEED_ALERT_PERCENT` | `30` | Hälsolarm när minst så här många procent av flödena ger fel i en körning. |
+| `WATCH_URL` | tom | Bara för vakten: appens adress, till exempel `http://<nas>:8091`. |
+| `WATCH_INTERVAL_MINUTES` | `10` | Bara för vakten: hur ofta appen kontrolleras. |
+| `WATCH_DOWN_MINUTES` | `20` | Bara för vakten: larm när appen inte har svarat så här länge. |
+| `WATCH_GRACE_MINUTES` | `45` | Bara för vakten: larm när en körning inte har startat så här länge efter utsatt tid. Längre än schemaläggarens `misfire_grace_time` (30 min), så att en sen körning efter omstart hinner starta. |
+| `WATCH_STATE_FILE` | `/data/watchdog.json` | Bara för vakten: sparar vilka larm som är skickade. |
 | `APP_URL` | tom | Lämnas tom. Annars läggs en länk till appen i mejlets fot. |
 | `POP3_HOST/PORT/SECURITY` | `110`, `starttls` | Lämnas tomt för att stänga av prenumerationsfunktionen. |
 | `POP3_USER/PASSWORD` | samma som SMTP | |
@@ -295,6 +311,7 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | `test_inbox.py` | Prenumeration med dubbel bekräftelse, POP3-uppkopplingen och fel |
 | `test_mailer.py` | SMTP-uppkopplingen (starttls/ssl/none), ett mejl per mottagare, mejlrubriker |
 | `test_web.py` | Webbsidorna och knapparna via FastAPI:s testklient (utan schemaläggaren), escaping |
+| `test_watchdog.py` | Vakten: utebliven körning, appen svarar inte, stoppad schemaläggare, mejl när allt fungerar igen, `/health` |
 | `test_schedule.py`, `test_version.py` | Schemat och versionsnumret |
 
 - `tests/conftest.py` byter ut `pipeline.fetch_feeds`, `pipeline.article_body` och `mailer._smtp` mot falska versioner.
@@ -319,7 +336,6 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 - **Sektioner per prenumerant,** till exempel bara Sverige och Europa.
 - **Sökning** i tidigare nyheter.
 - **Fler källor:** AP och Reuters via deras API:er eller via Google News RSS per sajt.
-- **Larm när körningar uteblir:** hälsokontrollen körs inuti appen och märker inte om containern har stannat. En extern kontroll, till exempel från NAS:en eller en tjänst som pingar statussidan, skulle täcka det.
 - **Skydd av webbsidan** med enkel inloggning, om den någon gång ska nås utanför hemnätet.
 
 ---
@@ -347,3 +363,4 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | 17 | Brevlådan läses en gång i timmen (`POP3_CHECK_MINUTES`) i stället för 30 minuter före varje utskick, 13 december 2026 |
 | 18 | Undvika upprepningar: förra utskickets nyheter skickas med till grupperingen, och en händelse som tas med igen märks som **Uppdatering** och skrivs med fokus på det nya, 13 december 2026 |
 | 19 | 69 nya tester (totalt 113, täckning 94 %), bland annat för hämtningen, webbsidan och SMTP/POP3. Rättat: citattecken blev kvar i rubriken när Claude skrev den med fetstil. 13 december 2026 |
+| 20 | Vakt på en annan NAS (`app/watchdog.py`, `docker-compose.watchdog.yml`) som larmar när appen inte svarar, en körning uteblir eller schemaläggaren har stannat. Ny sida `/health`. 13 december 2026 |

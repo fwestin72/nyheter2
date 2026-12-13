@@ -217,6 +217,21 @@ def inbox_check():
     return RedirectResponse("/status", status_code=303)
 
 
+@app.get("/health")
+def health():
+    """Maskinläsbar status för vakten (app/watchdog.py)."""
+    with db.connect() as conn:
+        last = conn.execute("SELECT id, started_at, finished_at, status FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+    return {
+        "version": config.VERSION,
+        "timezone": config.TZ,
+        "run_times": [f"{h:02d}:{m:02d}" for h, m in config.RUN_TIMES],
+        "scheduler_running": scheduler.running,
+        "running": pipeline.is_running(),
+        "last_run": dict(last) if last else None,
+    }
+
+
 @app.get("/status", response_class=HTMLResponse)
 def status():
     with db.connect() as conn:

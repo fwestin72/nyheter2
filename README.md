@@ -60,6 +60,23 @@ Om krediterna tar slut eller månadsgränsen nås stoppas körningen, och adress
 Adresserna i `MAIL_TO` får också ett larmmejl om en körning misslyckas av något annat skäl, eller om minst 30 % av nyhetsflödena ger fel (gränsen ändras med `FEED_ALERT_PERCENT`). Även det kommer en gång per avbrott: nästa larm om samma problem skickas först när det har varit borta.
 `claude-haiku-5-5` är billigast. Byt till `claude-sonnet-5-5` om du vill ha bättre texter.
 
+## Vakt på en annan NAS
+
+Appens egna larm fungerar inte om containern eller NAS:en har stannat. Därför finns en vakt som körs på en annan maskin och mejlar `MAIL_TO` om:
+- appen inte har svarat på 20 minuter,
+- en schemalagd körning inte har startat 45 minuter efter utsatt tid,
+- appens schemaläggare är stoppad.
+
+Du får ett mejl per avbrott, och ett nytt när allt fungerar igen.
+
+Installation på den andra NAS:en:
+1. Kopiera `app/`, `Dockerfile`, `requirements.txt` och `docker-compose.watchdog.yml` till en mapp, till exempel `/share/Container/nyhetsvakt/`.
+2. Skapa `.env` med `WATCH_URL=http://<appens-nas>:8091` samt samma `SMTP_*`, `MAIL_FROM` och `MAIL_TO` som appen. API-nyckeln behövs inte.
+3. Kör `docker compose -f docker-compose.watchdog.yml up -d --build`.
+4. Kontrollera med `docker logs nyhetsvakt` att det står "Kontroll: allt OK".
+
+Vakten läser `http://<appens-nas>:8091/health`, som också går att öppna i en webbläsare.
+
 ## Säkerhet
 
 Öppna inte port 8091 mot internet. Appen saknar inloggning och är tänkt att bara användas i ditt hemnätverk eller via VPN.
