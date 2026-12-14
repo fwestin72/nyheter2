@@ -45,6 +45,8 @@ Fyll i `POP3_HOST` i `.env` (normalt samma server som `SMTP_HOST`). Appen läser
 - Den som mejlar **subscribe** (eller "prenumerera") får ett bekräftelsemejl.
 - Först när mottagaren svarar på bekräftelsemejlet läggs adressen till och ett välkomstmejl skickas. Ingen kan alltså anmäla någon annans adress. Den som inte svarar får inga fler mejl, och förfrågan tas bort efter 7 dagar.
 - Den som mejlar **unsubscribe** (eller "avsluta") tas bort och får en bekräftelse.
+- En prenumerant kan välja sektioner genom att mejla till exempel **sektioner sverige ekonomi**, och **sektioner alla** för att få allt igen. Sektionerna är Sverige, Europa, Världen och Ekonomi. Valet bekräftas med ett mejl. Välkomstmejlet förklarar hur det går till, och längst ner i varje nyhetsmejl finns länkar som skapar mejlet åt en.
+- Den som valt sektioner får bara nyheter ur dem. Finns det inga nyheter i de valda sektionerna skickas inget mejl den gången.
 - Ordet räcker i ämnesraden eller på första raden i mejlet. Autosvar, studsar och annat ignoreras.
 - Alla lästa mejl raderas från brevlådan.
 

@@ -6,6 +6,9 @@ Flödet för en ny prenumerant:
 2. Mottagaren svarar på bekräftelsemejlet. Svaret har kvar koden i ämnesraden.
 3. När koden och avsändaren stämmer flyttas adressen till subscribers och ett välkomstmejl skickas.
 
+En prenumerant kan välja sektioner genom att mejla till exempel "sektioner sverige ekonomi"
+(eller "sektioner alla"). Valet sparas i subscribers.sections och bekräftas med ett mejl.
+
 Bara den som faktiskt läser brevlådan ser koden, så ingen kan prenumerera på någon annans adress.
 """
 import datetime as dt
@@ -28,6 +31,7 @@ last_status = {"at": None, "text": "Inte kontrollerad än"}
 UNSUB = re.compile(r"\b(unsubscribe|avsluta|avprenumerera|stopp?)\b", re.IGNORECASE)
 SUB = re.compile(r"\b(subscribe|prenumerera|starta)\b", re.IGNORECASE)
 SKIP_SENDERS = ("mailer-daemon", "postmaster", "noreply", "no-reply", "donotreply")
+SECTIONS_CMD = re.compile(r"\b(?:sektioner|sektion|sections?)\b:?(.*)", re.IGNORECASE)
 CODE = re.compile(r"\bkod:?\s*([0-9A-F]{6})\b", re.IGNORECASE)
 # Frånvaromeddelanden citerar ämnesraden, och därmed koden. De får aldrig räknas som en bekräftelse.
 AUTO_SUBJECT = re.compile(
@@ -63,11 +67,54 @@ def _command(msg):
     except Exception:  # noqa: BLE001
         pass
     for text in candidates:
+        m = SECTIONS_CMD.search(text)
+        if m:
+            return "sections", m.group(1)
         if UNSUB.search(text):
-            return "unsubscribe"
+            return "unsubscribe", None
         if SUB.search(text):
-            return "subscribe"
-    return None
+            return "subscribe", None
+    return None, None
+
+
+def _fold(word):
+    return word.lower().replace("ä", "a").replace("å", "a").replace("ö", "o")
+
+
+def parse_sections(text):
+    """Tolkar "sverige ekonomi" eller "alla". Returnerar (lista eller None för alla, okända ord)."""
+    known = {_fold(s): s for s in config.SECTIONS}
+    chosen, unknown, everything = [], [], False
+    for word in re.findall(r"[^\W\d_]+", text or ""):
+        w = _fold(word)
+        if w in ("alla", "all", "allt"):
+            everything = True
+        elif w in known:
+            if known[w] not in chosen:
+                chosen.append(known[w])
+        elif w not in ("och", "and", "re", "sv", "fw", "fwd"):
+            unknown.append(word)
+    if everything or len(chosen) == len(config.SECTIONS):
+        return None, unknown
+    return [s for s in config.SECTIONS if s in chosen], unknown
+
+
+def sections_of(value):
+    """subscribers.sections -> lista över sektioner (alla om inget val är sparat)."""
+    if not value:
+        return list(config.SECTIONS)
+    return [s for s in config.SECTIONS if s in value.split(",")]
+
+
+def sections_help():
+    own = mailer.own_address()
+    names = ", ".join(s.lower() for s in config.SECTIONS)
+    return (
+        f"Välj vilka sektioner du vill få genom att mejla till {own} med ordet sektioner följt av de "
+        f"sektioner du vill ha, till exempel \"sektioner sverige ekonomi\". Sektionerna är {names}. "
+        "Skriv \"sektioner alla\" för att få allt igen. Längst ner i varje nyhetsmejl finns också "
+        "länkar som skapar mejlet åt dig."
+    )
 
 
 def _is_automatic(msg, sender):
@@ -112,6 +159,8 @@ def _confirm(conn, sender, code):
         sender, "Välkommen till Nyheter",
         f"Hej!\n\nDu prenumererar nu på Nyheter, en sammanfattning på svenska av de viktigaste "
         f"nyheterna från Sverige, Europa och världen. Den skickas varje dag kl. {times}.\n\n"
+        f"Du får alla sektioner: {', '.join(config.SECTIONS)}.\n\n"
+        f"{sections_help()}\n\n"
         f"Vill du sluta få mejlen? Skicka ett mejl med ordet unsubscribe till {mailer.own_address()}.\n",
     )
     return (sender, "subscribe bekräftad")
@@ -163,6 +212,32 @@ def _unsubscribe(conn, sender):
     return (sender, "unsubscribe")
 
 
+def _set_sections(conn, sender, text):
+    if not conn.execute("SELECT 1 FROM subscribers WHERE email=?", (sender,)).fetchone():
+        return (sender, "sektioner (inte prenumerant, inget mejl)")
+    chosen, unknown = parse_sections(text)
+    if chosen == []:
+        mailer.send_simple(
+            sender, "Nyheter: valet kunde inte tolkas",
+            f"Hej!\n\nJag förstod inte vilka sektioner du ville ha"
+            f"{' (okända ord: ' + ', '.join(unknown) + ')' if unknown else ''}. Inget har ändrats.\n\n"
+            f"{sections_help()}\n",
+        )
+        return (sender, "sektioner (kunde inte tolkas)")
+    conn.execute("UPDATE subscribers SET sections=? WHERE email=?",
+                 (",".join(chosen) if chosen else None, sender))
+    conn.commit()
+    names = ", ".join(sections_of(",".join(chosen) if chosen else None))
+    note = f"\n\nDe här orden kände jag inte igen och hoppade över: {', '.join(unknown)}." if unknown else ""
+    mailer.send_simple(
+        sender, "Nyheter: ditt val är sparat",
+        f"Hej!\n\nFrån och med nästa utskick får du: {names}.{note}\n\n"
+        "Om en sektion saknar nyheter vid något utskick får du inget mejl den gången.\n\n"
+        f"{sections_help()}\n",
+    )
+    return (sender, f"sektioner: {names}")
+
+
 def _handle(conn, msg):
     sender = parseaddr(str(msg.get("Reply-To") or msg.get("From", "")))[1].lower()
     if _is_automatic(msg, sender):
@@ -170,7 +245,9 @@ def _handle(conn, msg):
     code = CODE.search(str(msg.get("Subject", "")))
     if code:
         return _confirm(conn, sender, code.group(1))
-    action = _command(msg)
+    action, arg = _command(msg)
+    if action == "sections":
+        return _set_sections(conn, sender, arg)
     if action == "subscribe":
         return _request(conn, sender)
     if action == "unsubscribe":
@@ -211,6 +288,12 @@ def check():
     finally:
         conn.close()
         _lock.release()
+
+
+def chosen_sections(conn):
+    """Prenumeranternas val: {adress: [sektioner]}. Den som inte valt något saknas och får allt."""
+    return {r["email"]: sections_of(r["sections"])
+            for r in conn.execute("SELECT email, sections FROM subscribers WHERE sections IS NOT NULL")}
 
 
 def recipients(conn):
