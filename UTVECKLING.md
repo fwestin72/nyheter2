@@ -336,7 +336,6 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 - **Sektioner per prenumerant,** till exempel bara Sverige och Europa.
 - **Sökning** i tidigare nyheter.
 - **Fler källor:** AP och Reuters via deras API:er eller via Google News RSS per sajt.
-- **Skydd av webbsidan** med enkel inloggning, om den någon gång ska nås utanför hemnätet.
 
 ---
 
