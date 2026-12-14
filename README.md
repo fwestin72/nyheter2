@@ -60,7 +60,7 @@ Om krediterna tar slut eller månadsgränsen nås stoppas körningen, och adress
 Adresserna i `MAIL_TO` får också ett larmmejl om en körning misslyckas av något annat skäl, eller om minst 30 % av nyhetsflödena ger fel (gränsen ändras med `FEED_ALERT_PERCENT`). Även det kommer en gång per avbrott: nästa larm om samma problem skickas först när det har varit borta.
 `claude-haiku-5-5` är billigast. Byt till `claude-sonnet-5-5` om du vill ha bättre texter.
 
-## Vakt på en annan NAS
+## Vakt på en annan maskin
 
 Appens egna larm fungerar inte om containern eller NAS:en har stannat. Därför finns en vakt som körs på en annan maskin och mejlar `MAIL_TO` om:
 - appen inte har svarat på 20 minuter,
@@ -69,11 +69,37 @@ Appens egna larm fungerar inte om containern eller NAS:en har stannat. Därför 
 
 Du får ett mejl per avbrott, och ett nytt när allt fungerar igen.
 
-Installation på den andra NAS:en:
+Vakten behöver bara Pythons standardbibliotek och kan köras i Docker eller direkt med Python 3.12 eller senare.
+
+### Med Docker, till exempel på en annan NAS
 1. Kopiera `app/`, `Dockerfile`, `requirements.txt` och `docker-compose.watchdog.yml` till en mapp, till exempel `/share/Container/nyhetsvakt/`.
 2. Skapa `.env` med `WATCH_URL=http://<appens-nas>:8091` samt samma `SMTP_*`, `MAIL_FROM` och `MAIL_TO` som appen. API-nyckeln behövs inte.
 3. Kör `docker compose -f docker-compose.watchdog.yml up -d --build`.
 4. Kontrollera med `docker logs nyhetsvakt` att det står "Kontroll: allt OK".
+
+### Utan Docker, till exempel på en Raspberry Pi
+Det här fungerar på Raspberry Pi OS (Lite räcker) och behöver varken Docker, pip eller root.
+1. Kopiera `app/__init__.py`, `app/config.py`, `app/mailer.py` och `app/watchdog.py` till `~/nyhetsvakt/app/`.
+2. Skapa `~/nyhetsvakt/vakt.env` (`chmod 600`) med samma innehåll som `.env` ovan, plus `WATCH_STATE_FILE=/home/<användare>/nyhetsvakt/watchdog.json` och `PYTHONUNBUFFERED=1`.
+3. Skapa `~/.config/systemd/user/nyhetsvakt.service`:
+   ```ini
+   [Unit]
+   Description=Nyhetsvakt
+   After=network-online.target
+   Wants=network-online.target
+
+   [Service]
+   WorkingDirectory=%h/nyhetsvakt
+   EnvironmentFile=%h/nyhetsvakt/vakt.env
+   ExecStart=/usr/bin/python3 -m app.watchdog
+   Restart=always
+   RestartSec=30
+
+   [Install]
+   WantedBy=default.target
+   ```
+4. Kör `loginctl enable-linger $USER` (så att tjänsten startar vid uppstart utan inloggning) och `systemctl --user enable --now nyhetsvakt`.
+5. Kontrollera med `systemctl --user status nyhetsvakt` och `cat ~/nyhetsvakt/watchdog.json`.
 
 Vakten läser `http://<appens-nas>:8091/health`, som också går att öppna i en webbläsare.
 

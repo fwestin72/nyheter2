@@ -36,7 +36,7 @@ nyhetsapp/
 │   ├── pipeline.py      huvudflödet: hämta → gruppera → skriva → spara → mejla
 │   ├── mailer.py        bygger och skickar nyhetsmejlet (HTML + text) via SMTP
 │   ├── inbox.py         läser brevlådan via POP3, hanterar subscribe/unsubscribe
-│   ├── watchdog.py      vakten: övervakar appen från en annan NAS via /health
+│   ├── watchdog.py      vakten: övervakar appen från en annan maskin via /health
 │   └── main.py          FastAPI-webbserver, schemaläggare, webbsidor
 ├── feeds.txt            lista över RSS-flöden (Källa | Region | URL)
 ├── requirements.txt     Python-paket
@@ -46,7 +46,7 @@ nyhetsapp/
 ├── .github/workflows/   GitHub Actions: kör testerna vid pull requests
 ├── Dockerfile           bygger imagen (python:3.12-slim)
 ├── docker-compose.yml   container, port 8091→8080, volymer
-├── docker-compose.watchdog.yml  vakten, körs på en annan NAS
+├── docker-compose.watchdog.yml  vakten i Docker (den kan också köras med systemd, se README)
 ├── .env.example         mall för .env (API-nyckel, tider, mejl)
 ├── README.md            installation och användning
 └── UTVECKLING.md        det här dokumentet
