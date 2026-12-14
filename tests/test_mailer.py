@@ -97,8 +97,8 @@ def test_ett_mejl_per_mottagare_och_fel_rapporteras(smtp, monkeypatch):
         orig_send(self, msg)
 
     monkeypatch.setattr(FakeServer, "send_message", send)
-    failed = mailer.send(run_row(), [story(1)], ["a@example.invalid", "b@example.invalid", "c@example.invalid"])
-    assert failed == ["b@example.invalid"]
+    failed, skipped = mailer.send(run_row(), [story(1)], ["a@example.invalid", "b@example.invalid", "c@example.invalid"])
+    assert failed == ["b@example.invalid"] and skipped == []
     assert [x for x in log if isinstance(x, tuple) and x[0] == "send"] == [("send", "a@example.invalid"), ("send", "c@example.invalid")]
     assert len(servers) == 1  # en anslutning för alla mottagare
 

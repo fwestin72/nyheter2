@@ -6,6 +6,7 @@ import smtplib
 import ssl
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, parseaddr
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from . import config
@@ -48,7 +49,29 @@ def _group_sources(sources_json):
 A = "color:#1f5fa8;text-decoration:none"
 
 
-def _build(run, stories):
+def _mailto(subject):
+    return f"mailto:{own_address()}?subject={quote(subject)}"
+
+
+def _settings_footer(sections):
+    """Länkar för att välja sektioner (HTML) och motsvarande text. Bara när brevlådan läses."""
+    if not (config.POP3_HOST and own_address()):
+        return "", []
+    everything = list(sections) == list(config.SECTIONS)
+    now = "alla sektioner" if everything else ", ".join(sections)
+    choices = [(s, f"sektioner {s.lower()}") for s in config.SECTIONS]
+    choices.append(("Alla", "sektioner alla"))
+    links = " · ".join(f"<a href='{html.escape(_mailto(cmd))}' style='{A}'>{html.escape(name)}</a>" for name, cmd in choices)
+    h = (f"<p style='font-size:12px;color:#9a9893;margin-top:32px;border-top:1px solid #e4e2dc;padding-top:12px'>"
+         f"Du får {html.escape(now)}. Välj sektioner: {links}. "
+         f"Vill du ha flera, mejla till exempel <b>sektioner sverige ekonomi</b> till {html.escape(own_address())}.</p>")
+    t = [f"Du får {now}. Välj sektioner genom att mejla till exempel 'sektioner sverige ekonomi' "
+         f"eller 'sektioner alla' till {own_address()}."]
+    return h, t
+
+
+def _build(run, stories, sections=None):
+    sections = sections or list(config.SECTIONS)
     when = _when(run["finished_at"] or run["started_at"])
     subject = f"Nyheter – {when}"
 
@@ -91,13 +114,16 @@ def _build(run, stories):
             h.append(f"<div style='font-size:13px;color:#6b6a66'>Källor: {' · '.join(parts)}</div>")
             t += [("[Uppdatering] " if s["update_of"] else "") + s["headline"], "", "\n\n".join(paras), "", "Källor:", *tparts, "", ""]
 
+    settings_html, settings_text = _settings_footer(sections)
+    h.append(settings_html)
     footer = "Sammanfattat av Claude från svenska och internationella medier."
     if config.POP3_HOST and own_address():
         footer += (f" Avsluta prenumerationen genom att mejla <b>unsubscribe</b> till "
                    f"<a href='mailto:{own_address()}?subject=unsubscribe' style='{A}'>{own_address()}</a>.")
     if config.APP_URL:
         footer += f" <a href='{html.escape(config.APP_URL)}' style='{A}'>Öppna appen</a> (hemmanätet)."
-    h.append(f"<p style='font-size:12px;color:#9a9893;margin-top:32px'>{footer}</p></div>")
+    h.append(f"<p style='font-size:12px;color:#9a9893;margin-top:{'8px' if settings_html else '32px'}'>{footer}</p></div>")
+    t += settings_text
     t.append("Sammanfattat av Claude från svenska och internationella medier.")
     if config.POP3_HOST and own_address():
         t.append(f"Avsluta prenumerationen: mejla 'unsubscribe' till {own_address()}.")
@@ -136,19 +162,32 @@ def _smtp():
     return server
 
 
-def send(run, stories, recipients):
-    """Skickar ett separat mejl till varje mottagare, så att ingen ser andras adresser."""
-    subject, text, body_html = _build(run, stories)
-    failed = []
+def send(run, stories, recipients, chosen=None):
+    """Skickar ett separat mejl till varje mottagare, så att ingen ser andras adresser.
+
+    chosen är {adress: [sektioner]} för den som valt sektioner; övriga får allt. Den som inte har
+    några nyheter i sina sektioner får inget mejl. Returnerar (misslyckade, hoppade över).
+    """
+    chosen = chosen or {}
+    built, failed, skipped = {}, [], []
     with _smtp() as server:
         for to in recipients:
+            sections = tuple(chosen.get(to) or config.SECTIONS)
+            if sections not in built:
+                mine = [s for s in stories if s["section"] in sections]
+                built[sections] = _build(run, mine, list(sections)) if mine else None
+            if built[sections] is None:
+                skipped.append(to)
+                continue
+            subject, text, body_html = built[sections]
             try:
                 server.send_message(_message(to, subject, text, body_html))
             except Exception as ex:  # noqa: BLE001
                 log.warning("Kunde inte skicka till %s: %s", to, ex)
                 failed.append(to)
-    log.info("Mejl skickat till %d av %d mottagare", len(recipients) - len(failed), len(recipients))
-    return failed
+    log.info("Mejl skickat till %d av %d mottagare (%d utan nyheter i sina sektioner)",
+             len(recipients) - len(failed) - len(skipped), len(recipients), len(skipped))
+    return failed, skipped
 
 
 def send_simple(to, subject, text):

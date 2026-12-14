@@ -98,7 +98,7 @@ Tabeller:
 | `runs` | id, started_at, finished_at, status (running/ok/error), message, input_tokens, output_tokens, debug (Claudes råa grupperingssvar), billing_error (1 om körningen stoppades av slut på krediter eller utgiftsgräns), health (hälsokontrollens problem i körningen: `error`, `feeds` eller båda, kommaseparerade; tomt om allt var bra) |
 | `stories` | id, run_id, rank, section, headline, body, sources (JSON-lista med source/url/title), update_of (id för nyheten i förra utskicket som den här uppdaterar, annars tomt) |
 | `feed_status` | url, source, last_checked, ok, items, error |
-| `subscribers` | email, subscribed_at (bara bekräftade adresser) |
+| `subscribers` | email, subscribed_at (bara bekräftade adresser), sections (valda sektioner kommaseparerade, tomt = alla) |
 | `pending_subscribers` | email, code, requested_at (väntar på bekräftelse, rensas efter `CONFIRM_DAYS`) |
 | `inbox_log` | id, at, sender, action |
 
@@ -161,11 +161,13 @@ Hälsokontrollen kan inte upptäcka att körningar helt uteblir, till exempel om
 - `_build()` skapar ämnesrad, textversion och HTML-version. HTML:en har inline-CSS eftersom mejlprogram ignorerar `<style>`.
 - Källor från samma redaktion slås ihop, till exempel "El País ¹ ² ³".
 - `send()` skickar **ett separat mejl per mottagare** över en SMTP-anslutning, så att ingen ser någon annans adress. Mejlen får rubrikerna `List-Unsubscribe` och `Auto-Submitted: auto-generated`.
+- **Sektioner per mottagare (version 21).** `send()` får `{adress: [sektioner]}` från `inbox.chosen_sections()`, filtrerar nyheterna och bygger ett mejl per unik kombination. Mottagare utan nyheter i sina sektioner hoppas över. `send()` returnerar `(misslyckade, hoppade över)`. När brevlådan läses (`POP3_HOST`) får mejlet en rad med mottagarens val och `mailto:`-länkar för varje sektion och "alla".
 - `send_simple()` skickar välkomst- och avslutsbekräftelser.
 
 ### inbox.py
 - Läser brevlådan via POP3 (`POP3_SECURITY`: `starttls`, `ssl` eller `none`) och **raderar alla lästa mejl**.
-- Kommandot letas efter i ämnesraden och de tre första textraderna. Citerade rader (`>`) och rader längre än 60 tecken räknas inte. Unsubscribe kontrolleras först eftersom ordet innehåller "subscribe".
+- Kommandot letas efter i ämnesraden och de tre första textraderna. Citerade rader (`>`) och rader längre än 60 tecken räknas inte. Sektionsvalet kontrolleras först, sedan unsubscribe eftersom ordet innehåller "subscribe".
+  - Sektionsval: `sektioner` (eller `sektion`, `sections`) följt av sektionsnamn, med eller utan prickar, eller `alla`. Bara prenumeranter kan välja; andra får inget svar. Alla fyra sektioner eller `alla` sparas som tomt (= allt). Valet bekräftas med "Nyheter: ditt val är sparat"; om inget namn känns igen skickas "Nyheter: valet kunde inte tolkas" och inget ändras. Ämnesraderna innehåller inte ordet "sektioner", så ett svar på dem triggar inte kommandot igen.
   - Ord för unsubscribe: `unsubscribe`, `avsluta`, `avprenumerera`, `stop`, `stopp`.
   - Ord för subscribe: `subscribe`, `prenumerera`, `starta`.
 - Följande ignoreras:
@@ -188,7 +190,7 @@ Hälsokontrollen kan inte upptäcka att körningar helt uteblir, till exempel om
 - Inkorgen läses en gång i timmen (`POP3_CHECK_MINUTES`). En bekräftelse eller avanmälan tar därför högst en timme, eller går direkt om man klickar på **Kontrollera nu** på Status-sidan. Schemat läggs in av `schedule_jobs()` i main.py, och `inbox.check()` har ett lås så att två kontroller aldrig körs samtidigt.
 - `MAX_SUBSCRIBERS` (standard 50) är ett skydd mot missbruk.
 - Prenumeranter som fanns före version 13 räknas som bekräftade.
-- `recipients()` returnerar adresserna i `MAIL_TO` plus prenumeranterna, utan dubbletter.
+- `recipients()` returnerar adresserna i `MAIL_TO` plus prenumeranterna, utan dubbletter. `chosen_sections()` returnerar valen för dem som valt sektioner. Adresser i `MAIL_TO` får allt om de inte också är prenumeranter med ett eget val.
 
 ### watchdog.py
 Vakten, som körs på en **annan** maskin än appen med `python -m app.watchdog` (`docker-compose.watchdog.yml`). Appens hälsokontroll i pipeline.py märker inte om containern, NAS:en eller schemaläggaren har stannat, men det gör vakten.
@@ -310,6 +312,7 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | `test_articles.py` | Gränsen `MAX_ARTICLES` |
 | `test_inbox.py` | Prenumeration med dubbel bekräftelse, POP3-uppkopplingen och fel |
 | `test_mailer.py` | SMTP-uppkopplingen (starttls/ssl/none), ett mejl per mottagare, mejlrubriker |
+| `test_sections.py` | Sektionsval via mejl, tolkning av val, filtrering per mottagare, länkar i mejlet, välkomstmejlet, Status-sidan |
 | `test_web.py` | Webbsidorna och knapparna via FastAPI:s testklient (utan schemaläggaren), escaping |
 | `test_watchdog.py` | Vakten: utebliven körning, appen svarar inte, stoppad schemaläggare, mejl när allt fungerar igen, `/health` |
 | `test_schedule.py`, `test_version.py` | Schemat och versionsnumret |
@@ -333,7 +336,6 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 
 ## 9. Idéer för framtiden
 
-- **Sektioner per prenumerant,** till exempel bara Sverige och Europa.
 - **Sökning** i tidigare nyheter.
 - **Fler källor:** AP och Reuters via deras API:er eller via Google News RSS per sajt.
 
@@ -363,3 +365,4 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | 18 | Undvika upprepningar: förra utskickets nyheter skickas med till grupperingen, och en händelse som tas med igen märks som **Uppdatering** och skrivs med fokus på det nya, 13 december 2026 |
 | 19 | 69 nya tester (totalt 113, täckning 94 %), bland annat för hämtningen, webbsidan och SMTP/POP3. Rättat: citattecken blev kvar i rubriken när Claude skrev den med fetstil. 13 december 2026 |
 | 20 | Vakt på en annan NAS (`app/watchdog.py`, `docker-compose.watchdog.yml`) som larmar när appen inte svarar, en körning uteblir eller schemaläggaren har stannat. Ny sida `/health`. 13 december 2026 |
+| 21 | Sektioner per prenumerant: välj med mejlet "sektioner sverige ekonomi" eller via länkarna i nyhetsmejlet, beskrivet i välkomstmejlet. Utskicket filtreras per mottagare. Valen syns på Status-sidan. 14 december 2026 |

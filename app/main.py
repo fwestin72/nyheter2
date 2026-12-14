@@ -275,11 +275,12 @@ def status():
             f"<p class='meta'>Brevlådan: {html.escape(inbox.last_status['text'])}"
             f"{' (' + _fmt_short(inbox.last_status['at']) + ')' if inbox.last_status['at'] else ''} "
             "<form method='post' action='/inbox-check' style='display:inline'><button class='btn'>Kontrollera nu</button></form></p>"
-            "<table><tr><th>Adress</th><th>Sedan</th><th></th></tr>"
+            "<table><tr><th>Adress</th><th>Sedan</th><th>Sektioner</th><th></th></tr>"
         )
         for sub in subs:
             out.append(
                 f"<tr><td>{html.escape(sub['email'])}</td><td>{_fmt_short(sub['subscribed_at'])}</td>"
+                f"<td>{html.escape(', '.join(inbox.sections_of(sub['sections'])) if sub['sections'] else 'alla')}</td>"
                 f"<td><form method='post' action='/unsubscribe' style='margin:0'>"
                 f"<input type='hidden' name='email' value='{html.escape(sub['email'])}'>"
                 f"<button class='btn'>Ta bort</button></form></td></tr>"

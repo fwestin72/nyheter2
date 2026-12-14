@@ -59,6 +59,9 @@ def init():
         story_cols = [r["name"] for r in conn.execute("PRAGMA table_info(stories)")]
         if "update_of" not in story_cols:
             conn.execute("ALTER TABLE stories ADD COLUMN update_of INTEGER")  # id i stories för nyheten som uppdateras
+        sub_cols = [r["name"] for r in conn.execute("PRAGMA table_info(subscribers)")]
+        if "sections" not in sub_cols:
+            conn.execute("ALTER TABLE subscribers ADD COLUMN sections TEXT")  # kommaseparerad lista, NULL = alla
 
 
 def cleanup(conn):

@@ -291,17 +291,19 @@ def _recent_articles(conn):
 
 
 def send_run(conn, run_id, recipients=None):
-    from .inbox import recipients as all_recipients
+    from .inbox import chosen_sections, recipients as all_recipients
 
     run = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
     stories = conn.execute("SELECT * FROM stories WHERE run_id=? ORDER BY rank", (run_id,)).fetchall()
     to = recipients if recipients is not None else all_recipients(conn)
     if not to:
         return "inga mottagare"
-    failed = mailer.send(run, stories, to)
+    failed, skipped = mailer.send(run, stories, to, chosen_sections(conn))
+    sent = len(to) - len(failed) - len(skipped)
+    note = f", {len(skipped)} utan nyheter i sina sektioner" if skipped else ""
     if failed:
-        return f"mejl till {len(to) - len(failed)} av {len(to)} (fel: {', '.join(failed)})"
-    return f"mejl skickat till {len(to)}"
+        return f"mejl till {sent} av {len(to)}{note} (fel: {', '.join(failed)})"
+    return f"mejl skickat till {sent}{note}"
 
 
 def is_running() -> bool:
