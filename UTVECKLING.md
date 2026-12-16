@@ -414,6 +414,8 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 ## 9. Idéer för framtiden
 
 - **Veckosammanfattning:** ett extra mejl på söndagar med veckans största händelser, byggt av de sparade nyheterna.
+- **Bevakning:** mejla till exempel "bevaka Ukraina" och få ett kort mejl när något nytt om ämnet dyker upp i flödena. Bygger på frågefunktionen och arkivet. Behöver en gräns per prenumerant, som frågorna, och ett sätt att avsluta en bevakning.
+- **Följdfrågor:** svara direkt på ett svarsmejl, till exempel "och vad hände sedan?", och låt Claude komma ihåg den förra frågan och svaret. I dag behandlas varje fråga för sig. Kräver att frågan och svaret sparas en tid, vilket de inte gör nu.
 - **Central kostnadshantering:** om fler appar i hemnätverket börjar använda samma Claude-konto stämmer inte saldot på Status längre, eftersom det bara räknar den här appen. Då kan varje app skicka sin kostnad per körning till en gemensam tjänst (på en server eller Pi i nätverket) som håller saldot och larmar. Inte aktuellt så länge bara nyhetsappen använder kontot.
 
 ---
