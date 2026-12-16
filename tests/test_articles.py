@@ -52,3 +52,14 @@ def test_noll_eller_minus_ett_raderar_aldrig_nyheter(app, monkeypatch, keep):
         assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM stories").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM articles").fetchone()[0] == 0  # artiklarna rensas som vanligt
+
+
+@pytest.mark.parametrize("days", [0, -1])
+def test_artiklar_sparas_for_alltid(app, monkeypatch, days):
+    from app import config, db
+    monkeypatch.setattr(config, "KEEP_ARTICLES_DAYS", days)
+    with db.connect() as conn:
+        conn.execute("INSERT INTO articles(source, url, title, fetched_at) VALUES ('A', 'u', 'T', '2000-01-01T00:00:00+00:00')")
+        conn.commit()
+        db.cleanup(conn)
+        assert conn.execute("SELECT COUNT(*) FROM articles").fetchone()[0] == 1

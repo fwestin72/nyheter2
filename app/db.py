@@ -53,9 +53,33 @@ def connect():
     return conn
 
 
+# Fulltextindex för artiklarna, så att frågor kan söka i ett arkiv med hundratusentals artiklar (version 33).
+# Indexet följer tabellen articles via triggers. remove_diacritics 0: å, ä och ö är egna bokstäver.
+FTS = """
+CREATE VIRTUAL TABLE articles_fts USING fts5(
+    title, summary, body, content='articles', content_rowid='id', tokenize='unicode61 remove_diacritics 0'
+);
+CREATE TRIGGER articles_fts_ins AFTER INSERT ON articles BEGIN
+    INSERT INTO articles_fts(rowid, title, summary, body) VALUES (new.id, new.title, new.summary, new.body);
+END;
+CREATE TRIGGER articles_fts_del AFTER DELETE ON articles BEGIN
+    INSERT INTO articles_fts(articles_fts, rowid, title, summary, body)
+    VALUES ('delete', old.id, old.title, old.summary, old.body);
+END;
+CREATE TRIGGER articles_fts_upd AFTER UPDATE ON articles BEGIN
+    INSERT INTO articles_fts(articles_fts, rowid, title, summary, body)
+    VALUES ('delete', old.id, old.title, old.summary, old.body);
+    INSERT INTO articles_fts(rowid, title, summary, body) VALUES (new.id, new.title, new.summary, new.body);
+END;
+INSERT INTO articles_fts(articles_fts) VALUES ('rebuild');
+"""
+
+
 def init():
     with connect() as conn:
         conn.executescript(SCHEMA)
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='articles_fts'").fetchone():
+            conn.executescript(FTS)  # skapar indexet och bygger det från befintliga artiklar
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(runs)")]
         if "debug" not in cols:
             conn.execute("ALTER TABLE runs ADD COLUMN debug TEXT")
@@ -70,6 +94,8 @@ def init():
         story_cols = [r["name"] for r in conn.execute("PRAGMA table_info(stories)")]
         if "update_of" not in story_cols:
             conn.execute("ALTER TABLE stories ADD COLUMN update_of INTEGER")  # id i stories för nyheten som uppdateras
+        if "article_ids" not in story_cols:
+            conn.execute("ALTER TABLE stories ADD COLUMN article_ids TEXT")  # JSON-lista med id i articles (version 33)
         sub_cols = [r["name"] for r in conn.execute("PRAGMA table_info(subscribers)")]
         if "sections" not in sub_cols:
             conn.execute("ALTER TABLE subscribers ADD COLUMN sections TEXT")  # kommaseparerad lista, NULL = alla
@@ -78,12 +104,13 @@ def init():
 def cleanup(conn):
     """Tar bort gamla artiklar (KEEP_ARTICLES_DAYS), obekräftade prenumerationer och gamla körningar (KEEP_STORIES_DAYS).
 
-    KEEP_STORIES_DAYS 0 eller lägre betyder att körningar och utskickade nyheter aldrig raderas.
+    0 eller lägre betyder att artiklar respektive körningar och utskickade nyheter aldrig raderas.
     """
     now = dt.datetime.now(dt.timezone.utc)
     a_cut = (now - dt.timedelta(days=config.KEEP_ARTICLES_DAYS)).isoformat(timespec="seconds")
     p_cut = (now - dt.timedelta(days=config.CONFIRM_DAYS)).isoformat(timespec="seconds")
-    conn.execute("DELETE FROM articles WHERE fetched_at < ?", (a_cut,))
+    if config.KEEP_ARTICLES_DAYS > 0:
+        conn.execute("DELETE FROM articles WHERE fetched_at < ?", (a_cut,))
     conn.execute("DELETE FROM pending_subscribers WHERE requested_at < ?", (p_cut,))
     if config.KEEP_STORIES_DAYS <= 0:
         conn.commit()

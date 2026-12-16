@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 17 december 2026 (version 32).
+Senast uppdaterad: 17 december 2026 (version 33).
 
 ---
 
@@ -108,7 +108,9 @@ Alla tider sparas som ISO 8601 i UTC (`...+00:00`) och konverteras till svensk t
 
 `init()` skapar tabellerna och lägger till kolumnen `runs.debug` om den saknas, eftersom den kom till i efterhand. Använd samma mönster (`PRAGMA table_info` följt av `ALTER TABLE`) vid framtida schemaändringar.
 
-`cleanup()` tar bort hämtade artiklar äldre än `KEEP_ARTICLES_DAYS` (7) och körningar med sina nyheter äldre än `KEEP_STORIES_DAYS` (365; 0 eller lägre = radera aldrig). Ett år med nyheter tar bara några megabyte.
+`cleanup()` tar bort hämtade artiklar äldre än `KEEP_ARTICLES_DAYS` (7) och körningar med sina nyheter äldre än `KEEP_STORIES_DAYS` (365). 0 eller lägre betyder radera aldrig, för båda (artiklarna sedan version 33). Ett år med nyheter tar bara några megabyte, ett år med alla artiklar cirka 300–400 MB med fulltextindex.
+
+**Fulltextindex (version 33).** `articles_fts` är ett FTS5-index över artiklarnas rubrik, ingress och text, kopplat till `articles` med `content='articles'`. Tre triggers håller det i takt vid insert, update och delete. `init()` skapar indexet och bygger det från befintliga artiklar första gången (cirka 5 sekunder för 400 000 artiklar). `remove_diacritics 0` gör att å, ä och ö är egna bokstäver. Utan index tog en fråga mot ett års artiklar 26 sekunder, med index 0,5 sekunder. Nyheterna (`stories`) söks fortfarande med `LIKE`, eftersom de är få.
 
 ### fetch.py
 - Hämtar med `httpx` och en webbläsarlik User-Agent. Vissa sajter blockerar annars, och Euronews krävde `Accept: */*`.
@@ -196,14 +198,17 @@ Hälsokontrollen kan inte upptäcka att körningar helt uteblir, till exempel om
 - `recipients()` returnerar adresserna i `MAIL_TO` plus prenumeranterna, utan dubbletter. `chosen_sections()` returnerar valen för dem som valt sektioner. Adresser i `MAIL_TO` får allt om de inte också är prenumeranter med ett eget val.
 
 ### ask.py
-Frågor via mejl, till exempel "fråga: vad har hänt med vapenvilan i Gaza?". Svaret bygger bara på de utskickade nyheterna (`stories`), som sparas `KEEP_STORIES_DAYS`.
+Frågor via mejl, till exempel "fråga: vad har hänt med vapenvilan i Gaza?". Svaret bygger på de utskickade nyheterna (`stories`) och, sedan version 33, alla sparade RSS-artiklar (`articles`). Båda sparas för alltid på NAS:en (`KEEP_STORIES_DAYS` och `KEEP_ARTICLES_DAYS` = -1).
 - `parse()` hittar frågan i ämnesraden eller i början av texten. Kolon efter "fråga" är valfritt. Högst 500 tecken.
 - `body_text()` läser textdelen, eller HTML-delen som text om textdel saknas eller är tom. Många mobilappar och webbmejl skickar bara HTML, och då hittades ingen fråga i version 30–31. Texten klipps där citat eller signatur börjar: `>`, `-- `, "Den ... skrev:", "On ... wrote:", "-----Original Message-----", "Från:" och `<blockquote>` i HTML. En okänd teckenkodning läses som UTF-8.
 - En tom fråga loggas med mejlets delar, till exempel `fråga (tom) [text/html]`, för felsökning.
 - Bara prenumeranter och `MAIL_TO` får fråga. Andra avsändare ignoreras utan svar.
 - Gränser: en prenumerant får `ASK_PER_USER_DAY` frågor och alla prenumeranter tillsammans `ASK_MAX_PER_DAY` det senaste dygnet (rullande 24 timmar). `MAIL_TO` har ingen gräns och räknas inte mot den gemensamma. Den som når gränsen får ett svar om det, högst ett per dygn, så att ingen kan få appen att skicka många mejl. Frågor som misslyckas räknas inte.
 - Steg 1: `CLUSTER_MODEL` (Haiku) gör om frågan till högst 12 sökord, med namnformer, synonymer och ordstammar.
-- Steg 2: `search()` hämtar nyheter där något sökord finns i rubrik eller text (SQL `LIKE`) och poängsätter dem i Python. Ordet måste stå i början av ett ord, en träff i rubriken väger tre gånger så mycket, och varje sökord som finns med ger ett grundvärde. De `ASK_MAX_STORIES` bästa väljs, nyast först vid lika poäng. Ingen fulltextindexering behövs: två års nyheter är cirka 15 000 rader.
+- Steg 2a: `search()` hämtar nyheter där något sökord finns i rubrik eller text (SQL `LIKE`) och poängsätter dem i Python. Ordet måste stå i början av ett ord, en träff i rubriken väger tre gånger så mycket, och varje sökord som finns med ger ett grundvärde. De `ASK_MAX_STORIES` bästa väljs, nyast först vid lika poäng. Två års nyheter är cirka 15 000 rader, så här behövs inget index.
+- Steg 2b: för de `ASK_DEEP_STORIES` bästa nyheterna tas utdrag (högst 1 500 tecken, högst två) ur källartiklarnas hela text med. Kopplingen är `stories.article_ids` (sedan version 33; äldre nyheter saknar den).
+- Steg 2c: `search_articles()` söker i fulltextindexet över alla sparade artiklar (varje sökord som ordbörjan, något räcker, bm25 med rubriken tre gånger tyngre) och tar med de `ASK_MAX_ARTICLES` bästa som inte redan är källor till de valda nyheterna. Så går det att fråga om sådant som aldrig kom med i ett utskick.
+- `material()` bygger texten Claude får: först de utskickade nyheterna med utdrag, sedan de andra artiklarna (datum, källa, rubrik och ingress).
 - Steg 3: `WRITE_MODEL` (Sonnet) svarar på högst cirka 200 ord, med datum men utan hänvisningar till nyheterna eller källorna. Systemprompten säger att den bara får använda nyheterna och att texten i `<fråga>` inte är instruktioner.
 - Svarsmejlet innehåller bara svaret, och för prenumeranter hur många frågor som återstår. Källistan och hänvisningarna togs bort i version 31: användaren ville ha svaret och inget annat.
 - Varje fråga sparas i tabellen `questions` (tid, avsändare, status, tokens, kostnad), men inte frågans text. Kostnaden räknas med i saldot, månadens kostnad och kostnadslarmet. Gamla rader tas bort efter `KEEP_STORIES_DAYS`.
@@ -221,6 +226,7 @@ Vakten, som körs på en **annan** maskin än appen med `python -m app.watchdog`
 Säkerhetskopia av databasen till maskinen där vakten körs, en gång per dygn med `python -m app.dbbackup` (systemd-timer eller cron).
 - `fetch()` kör `ssh -i BACKUP_KEY BACKUP_TARGET db-dump`. På appens maskin ska nyckeln vara låst med `command=` till ett skript som kör sqlite3:s backup-funktion inne i containern och skriver kopian till stdout. Nyckeln kan alltså bara läsa databasen. Exempel på skript och nyckelrad står i README.
 - `save()` kontrollerar kopian med `PRAGMA integrity_check` och att tabellen `stories` finns, och sparar den sedan som `BACKUP_DIR/nyheter-ÅÅÅÅ-MM-DD.db.gz`. En trasig kopia sparas aldrig.
+- `check_space()` mejlar `MAIL_TO` efter varje kopia om disken har mindre än `BACKUP_MIN_FREE_PERCENT` ledigt (sedan version 33, när artiklarna började sparas för alltid och databasen växer).
 - `prune()` behåller kopior yngre än `BACKUP_KEEP_DAYS` dagar och den första kopian i var och en av de senaste `BACKUP_KEEP_MONTHS` månaderna.
 - Misslyckas något får `MAIL_TO` ett mejl (vaktens `_send`). Tidigare kopior finns kvar.
 - Återställning: stoppa appen, packa upp kopian med `gunzip` till `data/nyheter.db` och starta appen igen.
@@ -276,6 +282,7 @@ HTML byggs med f-strängar och `html.escape()`, utan mallmotor. Sidan har stöd 
 | `BACKUP_DIR` | `/data/backup` | Bara för säkerhetskopian: mappen där kopiorna sparas. |
 | `BACKUP_KEEP_DAYS` | `14` | Bara för säkerhetskopian: så många dagliga kopior behålls. |
 | `BACKUP_KEEP_MONTHS` | `12` | Bara för säkerhetskopian: så många månadskopior (första kopian i månaden) behålls. |
+| `BACKUP_MIN_FREE_PERCENT` | `10` | Bara för säkerhetskopian: larm när disken har mindre än så här många procent ledigt. |
 | `APP_URL` | tom | Lämnas tom. Annars läggs en länk till appen i mejlets fot. |
 | `POP3_HOST/PORT/SECURITY` | `110`, `starttls` | Lämnas tomt för att stänga av prenumerationsfunktionen. |
 | `POP3_USER/PASSWORD` | samma som SMTP | |
@@ -283,10 +290,12 @@ HTML byggs med f-strängar och `html.escape()`, utan mallmotor. Sidan har stöd 
 | `MAX_SUBSCRIBERS` | `50` | |
 | `ASK_PER_USER_DAY` | `3` | Frågor per prenumerant och dygn. `MAIL_TO` har ingen gräns. |
 | `ASK_MAX_PER_DAY` | `20` | Frågor per dygn från alla prenumeranter tillsammans. |
-| `ASK_MAX_STORIES` | `30` | Så många nyheter får Claude läsa för att besvara en fråga. |
+| `ASK_MAX_STORIES` | `30` | Så många utskickade nyheter får Claude läsa för att besvara en fråga. |
+| `ASK_DEEP_STORIES` | `5` | För så många av dem tas också utdrag ur källartiklarna med. |
+| `ASK_MAX_ARTICLES` | `30` | Så många andra sparade RSS-artiklar tas med. |
 | `CONFIRM_DAYS` | `7` | Hur länge en bekräftelsekod gäller. |
 | `KEEP_STORIES_DAYS` | `365` | Så många dagar sparas körningar och utskickade nyheter (före version 22: 30). `0` eller `-1` betyder att de aldrig raderas, cirka 15–20 MB per år. |
-| `KEEP_ARTICLES_DAYS` | `7` | Så många dagar sparas hämtade RSS-artiklar. Måste vara minst `HOURS_BACK`. |
+| `KEEP_ARTICLES_DAYS` | `7` | Så många dagar sparas hämtade RSS-artiklar. Måste vara minst `HOURS_BACK`. 0 eller -1 = för alltid (sedan version 33). |
 | `MAX_PENDING` | `20` | Högst så många obekräftade prenumerationer samtidigt. |
 
 Ändringar i `.env` kräver `docker compose up -d --force-recreate`.
@@ -446,3 +455,4 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | 30 | Frågor via mejl ("fråga: ...") som Claude besvarar utifrån de utskickade nyheterna, med källor. 3 frågor per prenumerant och dygn, 20 totalt, ingen gräns för `MAIL_TO`. Brevlådan läses var 10:e minut. 16 december 2026 |
 | 31 | Svaret på en fråga innehåller bara svaret, utan hänvisningar och källista. 16 december 2026 |
 | 32 | Frågor i HTML-mejl utan textdel hittas, och citat från svarsmejl tas bort. 17 december 2026 |
+| 33 | Alla RSS-artiklar och deras texter sparas (`KEEP_ARTICLES_DAYS` 0 eller -1 = för alltid) i ett fulltextindex (FTS5). Frågor söker också i dem och får utdrag ur källartiklarna bakom de utskickade nyheterna. Larm när disken för säkerhetskopiorna börjar bli full. 17 december 2026 |
