@@ -6,6 +6,8 @@ Flödet för en ny prenumerant:
 2. Mottagaren svarar på bekräftelsemejlet. Svaret har kvar koden i ämnesraden.
 3. När koden och avsändaren stämmer flyttas adressen till subscribers och ett välkomstmejl skickas.
 
+Prenumeranter och MAIL_TO kan ställa frågor om nyheterna: "fråga: ..." (se ask.py).
+
 En prenumerant kan välja sektioner genom att mejla till exempel "sektioner sverige ekonomi"
 (eller "sektioner alla"). Valet sparas i subscribers.sections och bekräftas med ett mejl.
 
@@ -22,7 +24,7 @@ import ssl
 import threading
 from email.utils import parseaddr
 
-from . import config, db, mailer
+from . import ask, config, db, mailer
 
 log = logging.getLogger("nyhetsapp.inbox")
 _lock = threading.Lock()
@@ -161,6 +163,7 @@ def _confirm(conn, sender, code):
         f"nyheterna från Sverige, Europa och världen. Den skickas varje dag kl. {times}.\n\n"
         f"Du får alla sektioner: {', '.join(config.SECTIONS)}.\n\n"
         f"{sections_help()}\n\n"
+        f"{ask.help_text()}\n\n"
         f"Vill du sluta få mejlen? Skicka ett mejl med ordet unsubscribe till {mailer.own_address()}.\n",
     )
     return (sender, "subscribe bekräftad")
@@ -245,6 +248,9 @@ def _handle(conn, msg):
     code = CODE.search(str(msg.get("Subject", "")))
     if code:
         return _confirm(conn, sender, code.group(1))
+    question = ask.parse(msg)
+    if question is not None:
+        return ask.handle(conn, sender, question)
     action, arg = _command(msg)
     if action == "sections":
         return _set_sections(conn, sender, arg)

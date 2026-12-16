@@ -2,7 +2,7 @@ import os
 
 # Appens version. Räkna upp vid varje ny version och lägg till en rad i versionshistoriken i UTVECKLING.md
 # (ett test kontrollerar att de stämmer överens).
-VERSION = "29"
+VERSION = "30"
 
 TZ = "Europe/Stockholm"
 DB_PATH = os.getenv("DB_PATH", "/data/nyheter.db")
@@ -91,8 +91,12 @@ POP3_PORT = int(os.getenv("POP3_PORT", "110"))
 POP3_SECURITY = os.getenv("POP3_SECURITY", "starttls").lower()  # starttls | ssl | none
 POP3_USER = os.getenv("POP3_USER", "") or SMTP_USER
 POP3_PASSWORD = os.getenv("POP3_PASSWORD", "") or SMTP_PASSWORD
-POP3_CHECK_MINUTES = int(os.getenv("POP3_CHECK_MINUTES", "60"))  # läs brevlådan så här ofta
+POP3_CHECK_MINUTES = int(os.getenv("POP3_CHECK_MINUTES", "10"))  # läs brevlådan så här ofta
 MAX_SUBSCRIBERS = int(os.getenv("MAX_SUBSCRIBERS", "50"))
+# Frågor via mejl ("fråga: ..."), besvaras av Claude utifrån de utskickade nyheterna. MAIL_TO har ingen gräns.
+ASK_PER_USER_DAY = int(os.getenv("ASK_PER_USER_DAY", "3"))   # frågor per prenumerant och dygn
+ASK_MAX_PER_DAY = int(os.getenv("ASK_MAX_PER_DAY", "20"))    # frågor per dygn från alla prenumeranter tillsammans
+ASK_MAX_STORIES = int(os.getenv("ASK_MAX_STORIES", "30"))    # så många nyheter får Claude läsa per fråga
 # Dubbel bekräftelse: en prenumeration gäller först när mottagaren svarat på bekräftelsemejlet
 CONFIRM_DAYS = int(os.getenv("CONFIRM_DAYS", "7"))      # så länge gäller en bekräftelsekod
 MAX_PENDING = int(os.getenv("MAX_PENDING", "20"))       # högst så många obekräftade åt gången (skydd mot missbruk)

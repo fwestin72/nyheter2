@@ -4,6 +4,10 @@ import datetime as dt
 from . import config
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS questions (
+    id INTEGER PRIMARY KEY, at TEXT, sender TEXT, status TEXT, unlimited INTEGER DEFAULT 0,
+    input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0, cost_usd REAL
+);
 CREATE TABLE IF NOT EXISTS credit (
     id INTEGER PRIMARY KEY, set_at TEXT, amount_usd REAL, alerted INTEGER DEFAULT 0
 );
@@ -85,6 +89,7 @@ def cleanup(conn):
         conn.commit()
         return
     r_cut = (now - dt.timedelta(days=config.KEEP_STORIES_DAYS)).isoformat(timespec="seconds")
+    conn.execute("DELETE FROM questions WHERE at < ?", (r_cut,))
     old = [r["id"] for r in conn.execute("SELECT id FROM runs WHERE started_at < ?", (r_cut,))]
     for rid in old:
         conn.execute("DELETE FROM stories WHERE run_id = ?", (rid,))

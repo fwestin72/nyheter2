@@ -64,8 +64,10 @@ def balance(conn):
         "SELECT COALESCE(SUM(cost_usd), 0) s, COUNT(*) - COUNT(cost_usd) u FROM runs WHERE started_at >= ?",
         (row["set_at"],),
     ).fetchone()
-    return {"id": row["id"], "set_at": row["set_at"], "amount": row["amount_usd"], "spent": spent["s"],
-            "unknown": spent["u"], "left": row["amount_usd"] - spent["s"], "alerted": bool(row["alerted"])}
+    asked = conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM questions WHERE at >= ?", (row["set_at"],)).fetchone()[0]
+    total = spent["s"] + asked
+    return {"id": row["id"], "set_at": row["set_at"], "amount": row["amount_usd"], "spent": total,
+            "unknown": spent["u"], "left": row["amount_usd"] - total, "alerted": bool(row["alerted"])}
 
 
 def per_day(conn, now=None):

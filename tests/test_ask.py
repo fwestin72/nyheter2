@@ -1,0 +1,217 @@
+"""Frågor via mejl som Claude besvarar utifrån de utskickade nyheterna (ask.py)."""
+import datetime as dt
+import json
+
+import pytest
+from conftest import ok
+from test_inbox import box, mail  # noqa: F401 (fixture)
+
+from app import ask, config, db
+
+ADMIN = "admin@example.invalid"  # MAIL_TO i testmiljön
+SUB = "anna@example.invalid"
+ANSWER = "Vapenvilan bröts den 10 december [1] och ett nytt avtal slöts [2]."
+
+
+def add_subscriber(email=SUB):
+    with db.connect() as conn:
+        conn.execute("INSERT INTO subscribers(email, subscribed_at) VALUES (?, ?)", (email, db.now_utc()))
+        conn.commit()
+
+
+def add_story(headline, body, days_ago=1, section="Världen"):
+    started = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days_ago)).isoformat(timespec="seconds")
+    with db.connect() as conn:
+        run = conn.execute("INSERT INTO runs(started_at, status) VALUES (?, 'ok')", (started,)).lastrowid
+        conn.execute("INSERT INTO stories(run_id, rank, section, headline, body, sources) VALUES (?,1,?,?,?,?)",
+                     (run, section, headline, body,
+                      json.dumps([{"source": "BBC", "url": f"https://bbc.invalid/{run}", "title": headline}])))
+        conn.commit()
+
+
+class Sent(list):
+    """Mejlen som skickats (till, ämne, text). api() styr vad API:t svarar: först sökorden, sedan svaret."""
+
+    def __init__(self, app):
+        super().__init__()
+        self.app = app
+
+    def api(self, terms="gaza vapenvila eldupphör", answer=ANSWER):
+        replies = iter([terms, answer])
+        self.app.api(ok("oanvänt"), lambda: ok(next(replies))())
+
+
+@pytest.fixture
+def answers(app, monkeypatch):
+    sent = Sent(app)
+    monkeypatch.setattr(ask.mailer, "send_simple", lambda to, subject, text: sent.append((to, subject, text)))
+    monkeypatch.setattr(config, "CLUSTER_MODEL", "claude-haiku-5-5")
+    monkeypatch.setattr(config, "WRITE_MODEL", "claude-sonnet-5-5")
+    return sent
+
+
+def questions():
+    with db.connect() as conn:
+        return [dict(r) for r in conn.execute("SELECT * FROM questions ORDER BY id")]
+
+
+def test_fragan_tolkas_fran_amne_och_text():
+    assert ask.parse(mail(SUB, "fråga: vad hände i Gaza?")) == "vad hände i Gaza?"
+    assert ask.parse(mail(SUB, "Re: Fråga vad hände i Gaza?")) == "vad hände i Gaza?"
+    assert ask.parse(mail(SUB, "fråga", "Vad hände i Gaza?\n\n--\nAnna")) == "Vad hände i Gaza?"
+    assert ask.parse(mail(SUB, "hej", "fråga: vad hände\ni Gaza?\n> citat")) == "vad hände\ni Gaza?"
+    assert ask.parse(mail(SUB, "fraga", "")) == ""
+    assert ask.parse(mail(SUB, "subscribe")) is None
+    assert len(ask.parse(mail(SUB, "fråga: " + "x" * 900))) == ask.MAX_QUESTION
+
+
+def test_sokning_rangordnar_rubrik_forst(app):
+    add_story("Vapenvila i Gaza bryts", "Striderna har börjat igen.", days_ago=5)
+    add_story("Riksbanken sänker räntan", "Inget om Mellanöstern.", days_ago=1)
+    add_story("Nytt utspel", "Samtal om vapenvila i Gaza och Ukraina pågår.", days_ago=2)
+    with db.connect() as conn:
+        hits = ask.search(conn, ["gaza", "vapenvila", "ab"], 10)
+        assert [h["headline"] for h in hits] == ["Vapenvila i Gaza bryts", "Nytt utspel"]
+        assert ask.search(conn, ["ab", "c"], 10) == []
+        assert ask.search(conn, ["ukrain"], 10)[0]["headline"] == "Nytt utspel"  # ordbörjan
+
+
+def test_prenumerant_far_svar_med_kallor(box, answers):
+    add_subscriber()
+    add_story("Vapenvila i Gaza bryts", "Striderna har börjat igen.")
+    add_story("Nytt avtal om vapenvila", "Parterna enades om eldupphör i Gaza.")
+    answers.api()
+    box(mail(SUB, "fråga: vad har hänt med vapenvilan i Gaza?"))
+    to, subject, text = answers[-1]
+    assert to == SUB and subject == "Svar: vad har hänt med vapenvilan i Gaza?"
+    assert text.startswith(ANSWER)
+    assert "Nyheterna svaret bygger på:" in text and "https://bbc.invalid/" in text
+    assert "Du kan ställa 2 frågor till" in text
+    q = questions()[0]
+    assert q["status"] == "ok" and q["sender"] == SUB and q["cost_usd"] > 0 and not q["unlimited"]
+
+
+def test_frageprompten_innehaller_nyheterna(box, answers, app):
+    add_subscriber()
+    add_story("Vapenvila i Gaza bryts", "Striderna har börjat igen.")
+    answers.api()
+    box(mail(SUB, "fråga: Gaza?"))
+    prompt = app.prompts[-1][1]
+    assert "<fråga>\nGaza?\n</fråga>" in prompt and "[1] " in prompt and "Vapenvila i Gaza bryts" in prompt
+
+
+def test_inga_traffar(box, answers):
+    add_subscriber()
+    add_story("Riksbanken sänker räntan", "Text.")
+    answers.api(terms="mars rymdfärja")
+    box(mail(SUB, "fråga: när landar rymdfärjan på Mars?"))
+    assert "Jag hittade inga nyheter om det" in answers[-1][2]
+    assert questions()[0]["status"] == "inga träffar"
+
+
+def test_okand_avsandare_ignoreras(box, answers):
+    box(mail("okand@example.invalid", "fråga: något?"))
+    assert answers == [] and questions() == []
+
+
+def test_tom_fraga_ger_hjalp(box, answers):
+    add_subscriber()
+    box(mail(SUB, "fråga"))
+    assert answers[-1][1] == "Nyheter: ingen fråga hittades" and "fråga:" in answers[-1][2]
+
+
+def test_grans_per_prenumerant_och_bara_ett_gransmejl(box, answers, monkeypatch):
+    monkeypatch.setattr(config, "ASK_PER_USER_DAY", 2)
+    add_subscriber()
+    add_story("Vapenvila i Gaza bryts", "Text.")
+    for _ in range(2):
+        answers.api()
+        box(mail(SUB, "fråga: Gaza?"))
+    box(mail(SUB, "fråga: Gaza igen?"))
+    assert "Du har ställt 2 frågor" in answers[-1][2]
+    n = len(answers)
+    box(mail(SUB, "fråga: Gaza en gång till?"))
+    assert len(answers) == n  # inget nytt mejl om gränsen
+    assert [q["status"] for q in questions()] == ["ok", "ok", "gräns", "gräns"]
+
+
+def test_grans_for_alla_prenumeranter(box, answers, monkeypatch):
+    monkeypatch.setattr(config, "ASK_MAX_PER_DAY", 1)
+    add_subscriber()
+    add_subscriber("bo@example.invalid")
+    add_story("Vapenvila i Gaza bryts", "Text.")
+    answers.api()
+    box(mail(SUB, "fråga: Gaza?"))
+    box(mail("bo@example.invalid", "fråga: Gaza?"))
+    assert "många frågor" in answers[-1][2]
+
+
+def test_mail_to_har_ingen_grans(box, answers, monkeypatch):
+    monkeypatch.setattr(config, "ASK_PER_USER_DAY", 1)
+    monkeypatch.setattr(config, "ASK_MAX_PER_DAY", 1)
+    add_story("Vapenvila i Gaza bryts", "Text.")
+    for _ in range(3):
+        answers.api()
+        box(mail(ADMIN, "fråga: Gaza?"))
+    assert all(t.startswith(ANSWER) for _, _, t in answers)
+    assert "Du kan ställa" not in answers[-1][2]
+    assert [q["unlimited"] for q in questions()] == [1, 1, 1]
+    add_subscriber()
+    answers.api()
+    box(mail(SUB, "fråga: Gaza?"))  # MAIL_TO:s frågor räknas inte mot den gemensamma gränsen
+    assert answers[-1][2].startswith(ANSWER)
+
+
+def test_api_fel_raknas_inte(box, answers, app):
+    from conftest import BILLING
+    add_subscriber()
+    add_story("Vapenvila i Gaza bryts", "Text.")
+    app.api(BILLING, BILLING)
+    box(mail(SUB, "fråga: Gaza?"))
+    assert "Något gick fel" in answers[-1][2]
+    assert questions()[0]["status"] == "fel"
+    with db.connect() as conn:
+        assert ask._used(conn, SUB) == 0
+
+
+def test_svar_utan_hanvisningar_listar_de_forsta(box, answers):
+    add_subscriber()
+    add_story("Vapenvila i Gaza bryts", "Text.")
+    answers.api(answer="Inget nämns om det.")
+    box(mail(SUB, "fråga: Gaza?"))
+    assert "[1] " in answers[-1][2]
+
+
+def test_fragornas_kostnad_dras_fran_saldot_och_syns_pa_status(box, answers, app):
+    from app import cost
+    from fastapi.testclient import TestClient
+    from app import main
+    add_subscriber()
+    add_story("Vapenvila i Gaza bryts", "Text.")
+    with db.connect() as conn:
+        cost.set_balance(conn, 10.0, "2000-01-01T00:00:00+00:00")
+    answers.api()
+    box(mail(SUB, "fråga: Gaza?"))
+    spent = questions()[0]["cost_usd"]
+    with db.connect() as conn:
+        assert cost.balance(conn)["left"] == pytest.approx(10.0 - spent)
+    page = TestClient(main.app).get("/status").text
+    assert "<th>Frågor</th>" in page
+
+
+def test_valkomstmejl_och_nyhetsmejl_beskriver_fragor(monkeypatch):
+    from app import mailer
+    monkeypatch.setattr(config, "POP3_HOST", "pop.invalid")
+    h, t = mailer._settings_footer(list(config.SECTIONS))
+    assert "Ställ en fråga" in h and "subject=fr%C3%A5ga%3A%20" in h
+    assert any("fråga" in line for line in t)
+    assert "fråga:" in ask.help_text() and str(config.ASK_PER_USER_DAY) in ask.help_text()
+
+
+def test_gamla_fragor_rensas(app, monkeypatch):
+    monkeypatch.setattr(config, "KEEP_STORIES_DAYS", 30)
+    with db.connect() as conn:
+        conn.execute("INSERT INTO questions(at, sender, status) VALUES ('2000-01-01T00:00:00+00:00', 'x', 'ok')")
+        conn.commit()
+        db.cleanup(conn)
+        assert conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 0

@@ -64,9 +64,12 @@ def _settings_footer(sections):
     links = " · ".join(f"<a href='{html.escape(_mailto(cmd))}' style='{A}'>{html.escape(name)}</a>" for name, cmd in choices)
     h = (f"<p style='font-size:12px;color:#9a9893;margin-top:32px;border-top:1px solid #e4e2dc;padding-top:12px'>"
          f"Du får {html.escape(now)}. Välj sektioner: {links}. "
-         f"Vill du ha flera, mejla till exempel <b>sektioner sverige ekonomi</b> till {html.escape(own_address())}.</p>")
+         f"Vill du ha flera, mejla till exempel <b>sektioner sverige ekonomi</b> till {html.escape(own_address())}. "
+         f"<a href='{html.escape(_mailto('fråga: '))}' style='{A}'>Ställ en fråga om nyheterna</a>, "
+         f"till exempel <b>fråga: vad har hänt med vapenvilan i Gaza?</b></p>")
     t = [f"Du får {now}. Välj sektioner genom att mejla till exempel 'sektioner sverige ekonomi' "
-         f"eller 'sektioner alla' till {own_address()}."]
+         f"eller 'sektioner alla' till {own_address()}.",
+         f"Ställ en fråga om nyheterna genom att mejla 'fråga: ...' till {own_address()}."]
     return h, t
 
 

@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 16 december 2026 (version 29).
+Senast uppdaterad: 16 december 2026 (version 30).
 
 ---
 
@@ -36,6 +36,7 @@ nyhetsapp/
 │   ├── pipeline.py      huvudflödet: hämta → gruppera → skriva → spara → mejla
 │   ├── mailer.py        bygger och skickar nyhetsmejlet (HTML + text) via SMTP
 │   ├── inbox.py         läser brevlådan via POP3, hanterar subscribe/unsubscribe
+│   ├── ask.py           frågor via mejl som Claude besvarar utifrån de utskickade nyheterna
 │   ├── watchdog.py      vakten: övervakar appen från en annan maskin via /health
 │   ├── dbbackup.py      säkerhetskopia av databasen till vaktens maskin
 │   └── main.py          FastAPI-webbserver, schemaläggare, webbsidor
@@ -188,10 +189,23 @@ Hälsokontrollen kan inte upptäcka att körningar helt uteblir, till exempel om
   - Högst `MAX_PENDING` adresser kan vänta på bekräftelse samtidigt.
   - Den som redan prenumererar får inget nytt mejl vid "subscribe".
   - "unsubscribe" ger bara ett svarsmejl om adressen faktiskt prenumererade.
-- Inkorgen läses en gång i timmen (`POP3_CHECK_MINUTES`). En bekräftelse eller avanmälan tar därför högst en timme, eller går direkt om man klickar på **Kontrollera nu** på Status-sidan. Schemat läggs in av `schedule_jobs()` i main.py, och `inbox.check()` har ett lås så att två kontroller aldrig körs samtidigt.
+- Inkorgen läses var 10:e minut (`POP3_CHECK_MINUTES`, sedan version 30, tidigare en gång i timmen). En bekräftelse, avanmälan eller fråga tar därför högst 10 minuter, eller går direkt om man klickar på **Kontrollera nu** på Status-sidan. Schemat läggs in av `schedule_jobs()` i main.py, och `inbox.check()` har ett lås så att två kontroller aldrig körs samtidigt.
 - `MAX_SUBSCRIBERS` (standard 50) är ett skydd mot missbruk.
 - Prenumeranter som fanns före version 13 räknas som bekräftade.
+- Ett mejl vars ämnesrad (efter Re:/Sv:) eller första textrad börjar med "fråga" går till `ask.handle()`. Det kontrolleras före övriga kommandon, så att en fråga som innehåller till exempel "avsluta" inte tolkas som en avanmälan.
 - `recipients()` returnerar adresserna i `MAIL_TO` plus prenumeranterna, utan dubbletter. `chosen_sections()` returnerar valen för dem som valt sektioner. Adresser i `MAIL_TO` får allt om de inte också är prenumeranter med ett eget val.
+
+### ask.py
+Frågor via mejl, till exempel "fråga: vad har hänt med vapenvilan i Gaza?". Svaret bygger bara på de utskickade nyheterna (`stories`), som sparas `KEEP_STORIES_DAYS`.
+- `parse()` hittar frågan i ämnesraden eller i början av texten. Citerad text och signatur efter `--` tas inte med. Högst 500 tecken.
+- Bara prenumeranter och `MAIL_TO` får fråga. Andra avsändare ignoreras utan svar.
+- Gränser: en prenumerant får `ASK_PER_USER_DAY` frågor och alla prenumeranter tillsammans `ASK_MAX_PER_DAY` det senaste dygnet (rullande 24 timmar). `MAIL_TO` har ingen gräns och räknas inte mot den gemensamma. Den som når gränsen får ett svar om det, högst ett per dygn, så att ingen kan få appen att skicka många mejl. Frågor som misslyckas räknas inte.
+- Steg 1: `CLUSTER_MODEL` (Haiku) gör om frågan till högst 12 sökord, med namnformer, synonymer och ordstammar.
+- Steg 2: `search()` hämtar nyheter där något sökord finns i rubrik eller text (SQL `LIKE`) och poängsätter dem i Python. Ordet måste stå i början av ett ord, en träff i rubriken väger tre gånger så mycket, och varje sökord som finns med ger ett grundvärde. De `ASK_MAX_STORIES` bästa väljs, nyast först vid lika poäng. Ingen fulltextindexering behövs: två års nyheter är cirka 15 000 rader.
+- Steg 3: `WRITE_MODEL` (Sonnet) svarar på högst cirka 200 ord, med datum och hänvisningar [n]. Systemprompten säger att den bara får använda nyheterna och att texten i `<fråga>` inte är instruktioner.
+- Svarsmejlet innehåller svaret, de nyheter svaret hänvisar till (datum, rubrik och första källans länk) och för prenumeranter hur många frågor som återstår.
+- Varje fråga sparas i tabellen `questions` (tid, avsändare, status, tokens, kostnad), men inte frågans text. Kostnaden räknas med i saldot, månadens kostnad och kostnadslarmet. Gamla rader tas bort efter `KEEP_STORIES_DAYS`.
+- En fråga kostar ungefär $0,02–0,03.
 
 ### watchdog.py
 Vakten, som körs på en **annan** maskin än appen med `python -m app.watchdog` (`docker-compose.watchdog.yml`). Appens hälsokontroll i pipeline.py märker inte om containern, NAS:en eller schemaläggaren har stannat, men det gör vakten.
@@ -263,8 +277,11 @@ HTML byggs med f-strängar och `html.escape()`, utan mallmotor. Sidan har stöd 
 | `APP_URL` | tom | Lämnas tom. Annars läggs en länk till appen i mejlets fot. |
 | `POP3_HOST/PORT/SECURITY` | `110`, `starttls` | Lämnas tomt för att stänga av prenumerationsfunktionen. |
 | `POP3_USER/PASSWORD` | samma som SMTP | |
-| `POP3_CHECK_MINUTES` | `60` | Hur ofta brevlådan läses, i minuter. Ersätter `POP3_MINUTES_BEFORE` från version 9–16. |
+| `POP3_CHECK_MINUTES` | `10` | Hur ofta brevlådan läses, i minuter. Ersätter `POP3_MINUTES_BEFORE` från version 9–16. |
 | `MAX_SUBSCRIBERS` | `50` | |
+| `ASK_PER_USER_DAY` | `3` | Frågor per prenumerant och dygn. `MAIL_TO` har ingen gräns. |
+| `ASK_MAX_PER_DAY` | `20` | Frågor per dygn från alla prenumeranter tillsammans. |
+| `ASK_MAX_STORIES` | `30` | Så många nyheter får Claude läsa för att besvara en fråga. |
 | `CONFIRM_DAYS` | `7` | Hur länge en bekräftelsekod gäller. |
 | `KEEP_STORIES_DAYS` | `365` | Så många dagar sparas körningar och utskickade nyheter (före version 22: 30). `0` eller `-1` betyder att de aldrig raderas, cirka 15–20 MB per år. |
 | `KEEP_ARTICLES_DAYS` | `7` | Så många dagar sparas hämtade RSS-artiklar. Måste vara minst `HOURS_BACK`. |
@@ -352,6 +369,7 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | `test_repeats.py` | Förra utskickets nyheter i grupperingen, uppdateringar |
 | `test_billing.py`, `test_health.py` | Kreditlarmet och hälsokontrollen |
 | `test_articles.py` | Gränsen `MAX_ARTICLES` |
+| `test_ask.py` | Frågor via mejl: tolkning, sökning, svar med källor, gränser per prenumerant och totalt, MAIL_TO utan gräns, fel, kostnad |
 | `test_inbox.py` | Prenumeration med dubbel bekräftelse, POP3-uppkopplingen och fel |
 | `test_mailer.py` | SMTP-uppkopplingen (starttls/ssl/none), ett mejl per mottagare, mejlrubriker |
 | `test_balance.py` | Saldot: tolkning av belopp, beräkning, dagar kvar, formuläret på Status, saldolarm en gång per angivet saldo |
@@ -384,7 +402,6 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 
 ## 9. Idéer för framtiden
 
-- **Sökning** i tidigare nyheter, på webbsidan eller som mejlkommando (`sök Ukraina`).
 - **Veckosammanfattning:** ett extra mejl på söndagar med veckans största händelser, byggt av de sparade nyheterna.
 - **Central kostnadshantering:** om fler appar i hemnätverket börjar använda samma Claude-konto stämmer inte saldot på Status längre, eftersom det bara räknar den här appen. Då kan varje app skicka sin kostnad per körning till en gemensam tjänst (på en server eller Pi i nätverket) som håller saldot och larmar. Inte aktuellt så länge bara nyhetsappen använder kontot.
 - **Utvärdera källorna en gång i kvartalet** på sidan Källor (90 dagar). Källor som nästan aldrig kommer med kan tas bort, till exempel Agência Brasil, Premium Times, Africanews, Daily Maverick, MercoPress och NRK (högst 3 av 395 nyheter i december 2026). Väg det mot bevakningen av Afrika och Latinamerika, och se om AP och Reuters tar över. Första utvärderingen: mars 2027.
@@ -424,3 +441,4 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | 27 | Ny sida Källor (`/kallor`) med statistik per källa: hur ofta varje källa kommer med i nyheterna och hur många av dess artiklar som används. 16 december 2026 |
 | 28 | Kostnad per körning från tokens och listpris per modell, översikt på Status (månad, prognos, snitt, per månad) och kostnadslarm `COST_ALERT_USD`. 16 december 2026 |
 | 29 | Beräknat saldo på Claude-kontot: anges på Status, minskas med körningarnas kostnad, visar hur många dagar det räcker och larmar under `CREDIT_ALERT_USD`. 16 december 2026 |
+| 30 | Frågor via mejl ("fråga: ...") som Claude besvarar utifrån de utskickade nyheterna, med källor. 3 frågor per prenumerant och dygn, 20 totalt, ingen gräns för `MAIL_TO`. Brevlådan läses var 10:e minut. 16 december 2026 |
