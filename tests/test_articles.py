@@ -1,3 +1,4 @@
+import pytest
 """Gränsen för hur många artiklar som skickas till grupperingen (MAX_ARTICLES)."""
 from conftest import CLUSTER_OK, STORY_OK, ok
 
@@ -35,3 +36,19 @@ def test_rensning_foljer_installningarna(app, monkeypatch):
         monkeypatch.setattr(config, "KEEP_STORIES_DAYS", 30)
         db.cleanup(conn)
         assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("keep", [0, -1])
+def test_noll_eller_minus_ett_raderar_aldrig_nyheter(app, monkeypatch, keep):
+    import datetime as dt
+    from app import config, db
+    old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=5000)).isoformat(timespec="seconds")
+    monkeypatch.setattr(config, "KEEP_STORIES_DAYS", keep)
+    with db.connect() as conn:
+        conn.execute("INSERT INTO runs(id, started_at, status) VALUES (1,?,'ok')", (old,))
+        conn.execute("INSERT INTO stories(run_id, rank, section, headline, body, sources) VALUES (1,1,'Sverige','R','T','[]')")
+        conn.execute("INSERT INTO articles(id, source, region, url, title, summary, published, fetched_at) VALUES (1,'K','Sverige','https://example.invalid/x','T','',?,?)", (old, old))
+        db.cleanup(conn)
+        assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM stories").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM articles").fetchone()[0] == 0  # artiklarna rensas som vanligt
