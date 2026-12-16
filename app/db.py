@@ -96,6 +96,10 @@ def init():
             conn.execute("ALTER TABLE stories ADD COLUMN update_of INTEGER")  # id i stories för nyheten som uppdateras
         if "article_ids" not in story_cols:
             conn.execute("ALTER TABLE stories ADD COLUMN article_ids TEXT")  # JSON-lista med id i articles (version 33)
+        q_cols = [r["name"] for r in conn.execute("PRAGMA table_info(questions)")]
+        for col in ("question TEXT", "answer TEXT", "message_id TEXT", "parent_id INTEGER"):  # version 34
+            if col.split()[0] not in q_cols:
+                conn.execute(f"ALTER TABLE questions ADD COLUMN {col}")
         sub_cols = [r["name"] for r in conn.execute("PRAGMA table_info(subscribers)")]
         if "sections" not in sub_cols:
             conn.execute("ALTER TABLE subscribers ADD COLUMN sections TEXT")  # kommaseparerad lista, NULL = alla
@@ -112,6 +116,9 @@ def cleanup(conn):
     if config.KEEP_ARTICLES_DAYS > 0:
         conn.execute("DELETE FROM articles WHERE fetched_at < ?", (a_cut,))
     conn.execute("DELETE FROM pending_subscribers WHERE requested_at < ?", (p_cut,))
+    # Frågornas och svarens text behövs bara för följdfrågor
+    q_cut = (now - dt.timedelta(days=config.ASK_CONTEXT_DAYS)).isoformat(timespec="seconds")
+    conn.execute("UPDATE questions SET question=NULL, answer=NULL WHERE at < ? AND question IS NOT NULL", (q_cut,))
     if config.KEEP_STORIES_DAYS <= 0:
         conn.commit()
         return

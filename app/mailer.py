@@ -193,6 +193,12 @@ def send(run, stories, recipients, chosen=None):
     return failed, skipped
 
 
-def send_simple(to, subject, text):
+def send_simple(to, subject, text, in_reply_to=None):
+    """Skickar ett textmejl. Returnerar dess Message-ID. in_reply_to gör det till ett svar i samma tråd."""
+    msg = _message(to, subject, text)
+    if in_reply_to:
+        msg["In-Reply-To"] = in_reply_to
+        msg["References"] = in_reply_to
     with _smtp() as server:
-        server.send_message(_message(to, subject, text))
+        server.send_message(msg)
+    return msg["Message-ID"]

@@ -2,7 +2,7 @@ import os
 
 # Appens version. Räkna upp vid varje ny version och lägg till en rad i versionshistoriken i UTVECKLING.md
 # (ett test kontrollerar att de stämmer överens).
-VERSION = "33"
+VERSION = "34"
 
 TZ = "Europe/Stockholm"
 DB_PATH = os.getenv("DB_PATH", "/data/nyheter.db")
@@ -100,6 +100,7 @@ ASK_MAX_PER_DAY = int(os.getenv("ASK_MAX_PER_DAY", "20"))    # frågor per dygn 
 ASK_MAX_STORIES = int(os.getenv("ASK_MAX_STORIES", "30"))    # så många nyheter får Claude läsa per fråga
 ASK_DEEP_STORIES = int(os.getenv("ASK_DEEP_STORIES", "5"))   # för så många av dem tas utdrag ur källartiklarna med
 ASK_MAX_ARTICLES = int(os.getenv("ASK_MAX_ARTICLES", "30"))  # så många andra sparade RSS-artiklar tas med
+ASK_CONTEXT_DAYS = int(os.getenv("ASK_CONTEXT_DAYS", "7"))   # så länge sparas fråga och svar för följdfrågor
 # Dubbel bekräftelse: en prenumeration gäller först när mottagaren svarat på bekräftelsemejlet
 CONFIRM_DAYS = int(os.getenv("CONFIRM_DAYS", "7"))      # så länge gäller en bekräftelsekod
 MAX_PENDING = int(os.getenv("MAX_PENDING", "20"))       # högst så många obekräftade åt gången (skydd mot missbruk)
