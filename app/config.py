@@ -2,7 +2,7 @@ import os
 
 # Appens version. Räkna upp vid varje ny version och lägg till en rad i versionshistoriken i UTVECKLING.md
 # (ett test kontrollerar att de stämmer överens).
-VERSION = "23"
+VERSION = "24"
 
 TZ = "Europe/Stockholm"
 DB_PATH = os.getenv("DB_PATH", "/data/nyheter.db")

@@ -2,6 +2,7 @@ import datetime as dt
 import html
 import json
 import logging
+import os
 import threading
 from contextlib import asynccontextmanager
 from zoneinfo import ZoneInfo
@@ -136,7 +137,7 @@ def index(run: int | None = None):
     out = [
         "<header><h1>Nyheter</h1><div>"
         "<form method='post' action='/run' style='display:inline'><button class='btn'>Uppdatera nu</button></form>"
-        "<nav style='display:inline'><a href='/status'>Status</a></nav></div></header>",
+        "<nav style='display:inline'><a href='/status'>Status</a><a href='/installningar'>Inställningar</a></nav></div></header>",
         f"<div class='meta'>{_fmt_long(current['finished_at']) if current else 'Ingen sammanfattning ännu'}{running}"
         f" · uppdateras {times}</div>",
     ]
@@ -244,7 +245,7 @@ def status():
         ).fetchone()
 
     out = [
-        "<header><h1>Status</h1><nav><a href='/'>← Nyheter</a></nav></header>",
+        "<header><h1>Status</h1><nav><a href='/'>← Nyheter</a><a href='/installningar'>Inställningar</a></nav></header>",
         f"<p class='meta'>Appversion: <b>{html.escape(config.VERSION)}</b></p>",
         f"<p class='meta'>Gruppering: {html.escape(config.CLUSTER_MODEL)} · Skrivande: {html.escape(config.WRITE_MODEL)} · Tokens denna månad: "
         f"{tok['i']:,} in / {tok['o']:,} ut</p>".replace(",", " "),
@@ -308,3 +309,88 @@ def status():
         )
     out.append("</table>")
     return _page("Status – Nyheter", "".join(out))
+
+
+def _days(n):
+    """730 -> '730 dagar (2 år)', 0 eller lägre -> 'för alltid'."""
+    if n <= 0:
+        return "för alltid"
+    if n % 365 == 0:
+        years = n // 365
+        return f"{n} dagar ({years} år)"
+    return f"{n} dagar"
+
+
+def _secret(name):
+    return "<span class='ok'>satt</span>" if os.getenv(name) else "<span class='err'>saknas</span>"
+
+
+def _settings():
+    """(grupp, [(namn, värde som HTML, beskrivning)]). Hemligheter visas bara som satt/saknas."""
+    times = ", ".join(f"{h:02d}:{m:02d}" for h, m in config.RUN_TIMES)
+    e = html.escape
+    return [
+        ("Lagring", [
+            ("KEEP_STORIES_DAYS", e(_days(config.KEEP_STORIES_DAYS)), "Så länge sparas körningar och utskickade nyheter. 0 eller -1 = för alltid."),
+            ("KEEP_ARTICLES_DAYS", e(_days(config.KEEP_ARTICLES_DAYS)), "Så länge sparas hämtade RSS-artiklar (råmaterialet)."),
+        ]),
+        ("Körningar och urval", [
+            ("RUN_TIMES", e(times), "Klockslag för körning och utskick."),
+            ("HOURS_BACK", f"{config.HOURS_BACK} timmar", "Så långt bakåt artiklar räknas vid en körning."),
+            ("MAX_STORIES", str(config.MAX_STORIES), "Högst så många nyheter per utskick."),
+            ("MAX_ARTICLES", str(config.MAX_ARTICLES), "Högst så många artiklar, de nyaste, skickas till grupperingen."),
+            ("MAX_ARTICLES_PER_STORY", str(config.MAX_ARTICLES_PER_STORY), "Så många artiklar läses i sin helhet per nyhet."),
+            ("CLUSTER_MODEL", e(config.CLUSTER_MODEL), "Modell för gruppering och urval."),
+            ("WRITE_MODEL", e(config.WRITE_MODEL), "Modell för att skriva nyheterna."),
+            ("ANTHROPIC_API_KEY", _secret("ANTHROPIC_API_KEY"), "API-nyckeln."),
+            ("FEED_ALERT_PERCENT", f"{config.FEED_ALERT_PERCENT} %", "Larm när minst så stor andel av flödena ger fel."),
+        ]),
+        ("Mejl", [
+            ("SMTP_HOST", e(config.SMTP_HOST or "– (mejl avstängt)"), "Server för utskick."),
+            ("SMTP_PORT / SMTP_SECURITY", e(f"{config.SMTP_PORT} / {config.SMTP_SECURITY}"), ""),
+            ("SMTP_USER", e(config.SMTP_USER or "–"), ""),
+            ("SMTP_PASSWORD", _secret("SMTP_PASSWORD"), ""),
+            ("MAIL_FROM", e(config.MAIL_FROM or "–"), "Avsändare."),
+            ("MAIL_TO", e(config.MAIL_TO or "–"), "Fasta mottagare. Får alltid utskicket och alla larm."),
+            ("APP_URL", e(config.APP_URL or "–"), "Länk till appen i mejlen."),
+        ]),
+        ("Prenumeration", [
+            ("POP3_HOST", e(config.POP3_HOST or "– (prenumeration avstängd)"), "Brevlådan som läses för subscribe, unsubscribe och sektionsval."),
+            ("POP3_PORT / POP3_SECURITY", e(f"{config.POP3_PORT} / {config.POP3_SECURITY}"), ""),
+            ("POP3_CHECK_MINUTES", f"{config.POP3_CHECK_MINUTES} minuter", "Så ofta brevlådan läses."),
+            ("MAX_SUBSCRIBERS", str(config.MAX_SUBSCRIBERS), "Högst så många prenumeranter."),
+            ("CONFIRM_DAYS", e(_days(config.CONFIRM_DAYS)), "Så länge en bekräftelsekod gäller."),
+            ("MAX_PENDING", str(config.MAX_PENDING), "Högst så många obekräftade prenumerationer samtidigt."),
+        ]),
+    ]
+
+
+@app.get("/installningar", response_class=HTMLResponse)
+def settings_page():
+    with db.connect() as conn:
+        oldest = conn.execute("SELECT MIN(started_at) FROM runs WHERE status='ok'").fetchone()[0]
+        stories = conn.execute("SELECT COUNT(*) FROM stories").fetchone()[0]
+        articles = conn.execute("SELECT COUNT(*) FROM articles").fetchone()[0]
+    try:
+        size = f"{os.path.getsize(config.DB_PATH) / 1_000_000:.1f} MB"
+    except OSError:
+        size = "okänd"
+    out = [
+        "<header><h1>Inställningar</h1><nav><a href='/'>← Nyheter</a><a href='/status'>Status</a></nav></header>",
+        f"<p class='meta'>Appversion {html.escape(config.VERSION)}. Inställningarna ändras i <code>.env</code> "
+        "på servern och gäller efter att containern startats om.</p>",
+        "<article><h3>Så länge sparas data</h3>"
+        f"<p>Utskickade nyheter sparas <b>{html.escape(_days(config.KEEP_STORIES_DAYS))}</b>, "
+        f"hämtade RSS-artiklar <b>{html.escape(_days(config.KEEP_ARTICLES_DAYS))}</b>.</p>"
+        f"<p class='meta'>Just nu: {stories} nyheter (äldsta från {_fmt_short(oldest) or '–'}), "
+        f"{articles} RSS-artiklar. Databasen är {size}.</p></article>",
+    ]
+    for group, rows in _settings():
+        out.append(f"<h2>{html.escape(group)}</h2><table>")
+        for name, value, desc in rows:
+            out.append(f"<tr><td><code>{html.escape(name)}</code></td><td>{value}</td>"
+                       f"<td class='meta'>{html.escape(desc)}</td></tr>")
+        out.append("</table>")
+    out.append("<p class='meta' style='margin-top:24px'>Vaktens inställningar (<code>WATCH_*</code>) gäller maskinen "
+               "där vakten körs och visas inte här.</p>")
+    return _page("Inställningar – Nyheter", "".join(out))

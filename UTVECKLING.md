@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 16 december 2026 (version 23).
+Senast uppdaterad: 16 december 2026 (version 24).
 
 ---
 
@@ -207,6 +207,7 @@ Webbsidor och funktioner:
 |---|---|
 | `GET /` | senaste sammanfattningen, eller `?run=<id>` för en äldre |
 | `POST /run` | startar en körning direkt |
+| `GET /installningar` | alla inställningar grupperade och förklarade, hur länge data sparas, databasens storlek. Hemligheter visas bara som satt/saknas |
 | `GET /status` | körningar, tokenförbrukning, Claudes grupperingssvar, prenumeranter, flödesstatus |
 | `GET /health` | maskinläsbar status för vakten (JSON): version, körtider, schemaläggaren, senaste körningen |
 | `POST /mail-test` | skickar senaste sammanfattningen **bara** till `MAIL_TO` |
@@ -314,6 +315,7 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | `test_articles.py` | Gränsen `MAX_ARTICLES` |
 | `test_inbox.py` | Prenumeration med dubbel bekräftelse, POP3-uppkopplingen och fel |
 | `test_mailer.py` | SMTP-uppkopplingen (starttls/ssl/none), ett mejl per mottagare, mejlrubriker |
+| `test_settings.py` | Sidan Inställningar: lagring, alla inställningar, inga hemligheter |
 | `test_sections.py` | Sektionsval via mejl, tolkning av val, filtrering per mottagare, länkar i mejlet, välkomstmejlet, Status-sidan |
 | `test_web.py` | Webbsidorna och knapparna via FastAPI:s testklient (utan schemaläggaren), escaping |
 | `test_watchdog.py` | Vakten: utebliven körning, appen svarar inte, stoppad schemaläggare, mejl när allt fungerar igen, `/health` |
@@ -370,3 +372,4 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | 21 | Sektioner per prenumerant: välj med mejlet "sektioner sverige ekonomi" eller via länkarna i nyhetsmejlet, beskrivet i välkomstmejlet. Utskicket filtreras per mottagare. Valen syns på Status-sidan. 14 december 2026 |
 | 22 | Utskickade nyheter sparas i ett år i stället för 30 dagar, inställbart med `KEEP_STORIES_DAYS` och `KEEP_ARTICLES_DAYS`. 16 december 2026 |
 | 23 | `KEEP_STORIES_DAYS` 0 eller -1 betyder att utskickade nyheter aldrig raderas. 16 december 2026 |
+| 24 | Ny sida Inställningar (`/installningar`) som listar alla inställningar och visar hur länge data sparas, med länk från startsidan och Status. 16 december 2026 |
