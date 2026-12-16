@@ -56,6 +56,10 @@ def init():
             conn.execute("ALTER TABLE runs ADD COLUMN billing_error INTEGER DEFAULT 0")
         if "health" not in cols:
             conn.execute("ALTER TABLE runs ADD COLUMN health TEXT")
+        if "cost_usd" not in cols:
+            conn.execute("ALTER TABLE runs ADD COLUMN cost_usd REAL")  # NULL = okänd (före version 28)
+        if "cost_alert" not in cols:
+            conn.execute("ALTER TABLE runs ADD COLUMN cost_alert INTEGER DEFAULT 0")
         story_cols = [r["name"] for r in conn.execute("PRAGMA table_info(stories)")]
         if "update_of" not in story_cols:
             conn.execute("ALTER TABLE stories ADD COLUMN update_of INTEGER")  # id i stories för nyheten som uppdateras
