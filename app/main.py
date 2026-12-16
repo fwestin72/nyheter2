@@ -14,7 +14,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from fastapi import FastAPI, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import config, db, inbox, mailer, pipeline
+from . import config, cost, db, inbox, mailer, pipeline
 from .fetch import title_only
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -235,31 +235,84 @@ def health():
     }
 
 
+def _cost_section(runs, now=None):
+    """Kostnad: denna månad med prognos, snitt per körning och en tabell per månad (senaste 12)."""
+    now = now or dt.datetime.now(TZ)
+    months = {}
+    recent = []
+    for r in runs:
+        t = _local(r["started_at"])
+        m = months.setdefault((t.year, t.month), {"runs": 0, "in": 0, "out": 0, "cost": 0.0, "unknown": 0})
+        m["runs"] += 1
+        m["in"] += r["input_tokens"] or 0
+        m["out"] += r["output_tokens"] or 0
+        if r["cost_usd"] is None:
+            m["unknown"] += 1
+        else:
+            m["cost"] += r["cost_usd"]
+            if (now - t).days < 30:
+                recent.append(r["cost_usd"])
+    this = months.get((now.year, now.month))
+    prev_key = (now.year - 1, 12) if now.month == 1 else (now.year, now.month - 1)
+    prev = months.get(prev_key)
+
+    def total(m):
+        if not m:
+            return cost.money(0)
+        if m["unknown"] == m["runs"]:
+            return "okänd"
+        text = cost.money(m["cost"])
+        return f"minst {text}" if m["unknown"] else text
+
+    lines = [f"Denna månad: <b>{total(this)}</b>"]
+    if this and this["cost"] and not this["unknown"]:
+        days_in_month = ((now.replace(day=28) + dt.timedelta(days=4)).replace(day=1) - dt.timedelta(days=1)).day
+        elapsed = (now - now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)).total_seconds() / 86400
+        if elapsed >= 1:
+            lines.append(f"prognos för hela månaden {cost.money(this['cost'] / elapsed * days_in_month)}")
+    lines.append(f"förra månaden {total(prev)}")
+    if recent:
+        lines.append(f"snitt per körning {cost.money(sum(recent) / len(recent))} (senaste 30 dagarna)")
+    alert = cost.money(config.COST_ALERT_USD) + " per månad" if config.COST_ALERT_USD > 0 else "av"
+    out = [
+        "<h2>Kostnad</h2>",
+        f"<p>{' · '.join(lines)}.</p>",
+        f"<p class='meta'>Kostnadslarm: {html.escape(alert)} (<code>COST_ALERT_USD</code>). Räknat från tokens och "
+        "listpris per modell (se Inställningar). Körningar före version 28 saknar kostnad.</p>",
+        "<details><summary class='meta'>Per månad</summary><table><tr><th>Månad</th><th>Körningar</th>"
+        "<th>Tokens in/ut</th><th>Kostnad</th></tr>",
+    ]
+    for (y, mo), m in sorted(months.items(), reverse=True)[:12]:
+        out.append(f"<tr><td>{y}-{mo:02d}</td><td>{m['runs']}</td><td>{m['in']:,} / {m['out']:,}".replace(",", " ")
+                   + f"</td><td>{total(m)}</td></tr>")
+    out.append("</table></details>")
+    return out
+
+
 @app.get("/status", response_class=HTMLResponse)
 def status():
     with db.connect() as conn:
         runs = conn.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 20").fetchall()
         feeds = conn.execute("SELECT * FROM feed_status ORDER BY ok, source").fetchall()
-        month_start = dt.datetime.now(TZ).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        tok = conn.execute(
-            "SELECT COALESCE(SUM(input_tokens),0) i, COALESCE(SUM(output_tokens),0) o FROM runs WHERE started_at >= ?",
-            (month_start.astimezone(dt.timezone.utc).isoformat(timespec="seconds"),),
-        ).fetchone()
+        all_runs = conn.execute(
+            "SELECT started_at, input_tokens, output_tokens, cost_usd FROM runs WHERE started_at IS NOT NULL"
+        ).fetchall()
 
     out = [
         "<header><h1>Status</h1><nav><a href='/'>← Nyheter</a><a href='/kallor'>Källor</a><a href='/installningar'>Inställningar</a></nav></header>",
         f"<p class='meta'>Appversion: <b>{html.escape(config.VERSION)}</b></p>",
-        f"<p class='meta'>Gruppering: {html.escape(config.CLUSTER_MODEL)} · Skrivande: {html.escape(config.WRITE_MODEL)} · Tokens denna månad: "
-        f"{tok['i']:,} in / {tok['o']:,} ut</p>".replace(",", " "),
+        f"<p class='meta'>Gruppering: {html.escape(config.CLUSTER_MODEL)} · Skrivande: {html.escape(config.WRITE_MODEL)}</p>",
         f"<p class='meta'>Fasta mottagare: {html.escape(config.MAIL_TO) if mailer.enabled() and config.MAIL_TO else 'inga'} "
         "<form method='post' action='/mail-test' style='display:inline'><button class='btn'>Skicka testmejl</button></form></p>",
-        "<h2>Körningar</h2><table><tr><th>Start</th><th>Status</th><th>Info</th><th>Tokens in/ut</th></tr>",
     ]
+    out += _cost_section(all_runs)
+    out.append("<h2>Körningar</h2><table><tr><th>Start</th><th>Status</th><th>Info</th><th>Tokens in/ut</th><th>Kostnad</th></tr>")
     for r in runs:
         cls = "ok" if r["status"] == "ok" else ("err" if r["status"] == "error" else "")
         out.append(
             f"<tr><td>{_fmt_short(r['started_at'])}</td><td class='{cls}'>{html.escape(r['status'] or '')}</td>"
-            f"<td>{html.escape(r['message'] or '')}</td><td>{r['input_tokens']} / {r['output_tokens']}</td></tr>"
+            f"<td>{html.escape(r['message'] or '')}</td><td>{r['input_tokens']} / {r['output_tokens']}</td>"
+            f"<td>{cost.money(r['cost_usd'])}</td></tr>"
         )
     out.append("</table>")
     last = next((r for r in runs if r["debug"]), None)
@@ -323,6 +376,13 @@ def _days(n):
     return f"{n} dagar"
 
 
+def _price(p):
+    text = f"${p[0]:g} / ${p[1]:g}"
+    if len(p) == 5:
+        text += f" (över {p[2]:,} tokens in: ${p[3]:g} / ${p[4]:g})".replace(",", " ")
+    return text
+
+
 def _secret(name):
     return "<span class='ok'>satt</span>" if os.getenv(name) else "<span class='err'>saknas</span>"
 
@@ -347,6 +407,13 @@ def _settings():
             ("ANTHROPIC_API_KEY", _secret("ANTHROPIC_API_KEY"), "API-nyckeln."),
             ("FEED_ALERT_PERCENT", f"{config.FEED_ALERT_PERCENT} %", "Larm när minst så stor andel av flödena ger fel."),
         ]),
+        ("Kostnad", [
+            ("COST_ALERT_USD", e(cost.money(config.COST_ALERT_USD) if config.COST_ALERT_USD > 0 else "– (av)"),
+             "Larm till MAIL_TO när månadens kostnad når så här mycket. Högst ett larm per månad."),
+            ("USD_SEK", e(str(config.USD_SEK) if config.USD_SEK > 0 else "– (bara dollar)"), "Växelkurs för att också visa kronor."),
+            ("MODEL_PRICES", e(config.MODEL_PRICES or "– (inbyggda)"), "Egna priser, modell=in/ut i USD per miljon tokens."),
+        ] + [(f"Pris {m}", e(_price(p)), "USD per miljon tokens in / ut.") for m, p in cost.prices().items()
+             if m in (config.CLUSTER_MODEL, config.WRITE_MODEL)]),
         ("Mejl", [
             ("SMTP_HOST", e(config.SMTP_HOST or "– (mejl avstängt)"), "Server för utskick."),
             ("SMTP_PORT / SMTP_SECURITY", e(f"{config.SMTP_PORT} / {config.SMTP_SECURITY}"), ""),

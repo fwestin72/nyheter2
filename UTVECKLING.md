@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 16 december 2026 (version 27).
+Senast uppdaterad: 16 december 2026 (version 28).
 
 ---
 
@@ -218,7 +218,7 @@ Webbsidor och funktioner:
 | `POST /run` | startar en körning direkt |
 | `GET /kallor?dagar=30` | statistik per källa för perioden (7, 30, 90, 365 dagar eller 0 = allt): i hur många nyheter källan fanns med, andel, senast med, hur många av de sparade artiklarna som kom med, flödets status och hur många händelser som hoppades över för att de bara hade rubriker. Källor som inte varit med i någon nyhet listas överst |
 | `GET /installningar` | alla inställningar grupperade och förklarade, hur länge data sparas, databasens storlek. Hemligheter visas bara som satt/saknas |
-| `GET /status` | körningar, tokenförbrukning, Claudes grupperingssvar, prenumeranter, flödesstatus |
+| `GET /status` | körningar, kostnad (denna månad med prognos, förra månaden, snitt per körning, per månad och per körning), Claudes grupperingssvar, prenumeranter, flödesstatus |
 | `GET /health` | maskinläsbar status för vakten (JSON): version, körtider, schemaläggaren, senaste körningen |
 | `POST /mail-test` | skickar senaste sammanfattningen **bara** till `MAIL_TO` |
 | `POST /inbox-check` | läser brevlådan direkt |
@@ -245,6 +245,9 @@ HTML byggs med f-strängar och `html.escape()`, utan mallmotor. Sidan har stöd 
 | `MAIL_FROM` | – | Avsändare, till exempel `Nyheter <nyheter@example.com>` |
 | `MAIL_TO` | – | Fasta mottagare, kommaseparerade. |
 | `FEED_ALERT_PERCENT` | `30` | Hälsolarm när minst så här många procent av flödena ger fel i en körning. |
+| `COST_ALERT_USD` | `0` | Larm till `MAIL_TO` när månadens kostnad når så här många dollar. Högst ett larm per månad. 0 = av. |
+| `USD_SEK` | `0` | Växelkurs för att också visa kostnaden i kronor. 0 = bara dollar. |
+| `MODEL_PRICES` | tom | Egna priser som ersätter eller kompletterar de inbyggda, till exempel `claude-haiku-5-5=0.10/0.50` (USD per miljon tokens in/ut). |
 | `WATCH_URL` | tom | Bara för vakten: appens adress, till exempel `http://<nas>:8091`. |
 | `WATCH_INTERVAL_MINUTES` | `10` | Bara för vakten: hur ofta appen kontrolleras. |
 | `WATCH_DOWN_MINUTES` | `20` | Bara för vakten: larm när appen inte har svarat så här länge. |
@@ -303,7 +306,15 @@ Det här gick fel under utvecklingen. Läs avsnittet innan du ändrar i pipeline
 
 ## 7. Kostnad
 
-En körning med 15 nyheter och Haiku 5.5 drar ungefär 85 000–90 000 tokens in och 10 000–11 000 ut. Två körningar per dag blir några tior i månaden. Den exakta förbrukningen syns på statussidan, och det faktiska beloppet i Claude Console. Sätt en utgiftsgräns i Console under Settings → Limits.
+En körning med 15 nyheter och Haiku 5.5 drar ungefär 85 000–90 000 tokens in och 10 000–11 000 ut. Två körningar per dag blir några tior i månaden. Det faktiska beloppet finns i Claude Console. Sätt en utgiftsgräns i Console under Settings → Limits.
+
+Sedan version 28 räknar appen ut kostnaden för varje körning (`app/cost.py`):
+- Varje API-anrop räknas med sin modells listpris, så att grupperingen (Haiku) och skrivandet (Sonnet) får rätt pris. Priserna står i `cost.PRICES` och kan ändras med `MODEL_PRICES`.
+- Haiku 5.5 har ett högre pris för prompter över 100 000 tokens. Grupperingen med 24 timmar och upp till 1 500 artiklar kan hamna där.
+- Kostnaden sparas i `runs.cost_usd`. Den blir `NULL` (okänd) om något anrop gick till en modell utan känt pris, och för körningar före version 28.
+- Status visar månadens kostnad med en prognos för hela månaden, förra månaden, snitt per körning och en tabell per månad.
+- `COST_ALERT_USD` ger ett larmmejl när månadens kostnad når gränsen. Larmet markeras med `runs.cost_alert`, så att det kommer högst en gång per månad. Misslyckas mejlet görs ett nytt försök vid nästa körning.
+- Beloppen är uppskattningar från listpris. Rabatter, skatt och växelkurs syns bara i Claude Console.
 
 ---
 
@@ -334,6 +345,7 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | `test_articles.py` | Gränsen `MAX_ARTICLES` |
 | `test_inbox.py` | Prenumeration med dubbel bekräftelse, POP3-uppkopplingen och fel |
 | `test_mailer.py` | SMTP-uppkopplingen (starttls/ssl/none), ett mejl per mottagare, mejlrubriker |
+| `test_cost.py` | Kostnad per anrop och körning, egna priser, kostnadsavsnittet på Status, kostnadslarm en gång per månad |
 | `test_sources.py` | Sidan Källor: nyheter per källa och period, träffandel, borttagna källor, bara rubrik |
 | `test_settings.py` | Sidan Inställningar: lagring, alla inställningar, inga hemligheter |
 | `test_title_only.py` | Källor med bara rubriker (AP och Reuters via Google News) i grupperingen och skrivandet |
@@ -364,7 +376,7 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 
 - **Sökning** i tidigare nyheter, på webbsidan eller som mejlkommando (`sök Ukraina`).
 - **Veckosammanfattning:** ett extra mejl på söndagar med veckans största händelser, byggt av de sparade nyheterna.
-- **Kostnadsöversikt:** kostnad per dag och månad på statussidan, med larm över en vald gräns.
+- **Utvärdera källorna en gång i kvartalet** på sidan Källor (90 dagar). Källor som nästan aldrig kommer med kan tas bort, till exempel Agência Brasil, Premium Times, Africanews, Daily Maverick, MercoPress och NRK (högst 3 av 395 nyheter i december 2026). Väg det mot bevakningen av Afrika och Latinamerika, och se om AP och Reuters tar över. Första utvärderingen: mars 2027.
 
 ---
 
@@ -399,3 +411,4 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | 25 | AP och Reuters via Google News. De ger bara rubriker, som räknas som extra källor i grupperingen men aldrig ensamma blir en nyhet. 16 december 2026 |
 | 26 | Säkerhetskopia av databasen varje natt till vaktens maskin (`app/dbbackup.py`), via en SSH-nyckel som bara kan läsa databasen. 16 december 2026 |
 | 27 | Ny sida Källor (`/kallor`) med statistik per källa: hur ofta varje källa kommer med i nyheterna och hur många av dess artiklar som används. 16 december 2026 |
+| 28 | Kostnad per körning från tokens och listpris per modell, översikt på Status (månad, prognos, snitt, per månad) och kostnadslarm `COST_ALERT_USD`. 16 december 2026 |

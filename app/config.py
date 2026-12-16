@@ -2,7 +2,7 @@ import os
 
 # Appens version. Räkna upp vid varje ny version och lägg till en rad i versionshistoriken i UTVECKLING.md
 # (ett test kontrollerar att de stämmer överens).
-VERSION = "27"
+VERSION = "28"
 
 TZ = "Europe/Stockholm"
 DB_PATH = os.getenv("DB_PATH", "/data/nyheter.db")
@@ -64,6 +64,10 @@ MAIL_TO = os.getenv("MAIL_TO", "")
 APP_URL = os.getenv("APP_URL", "")
 # Hälsokontroll: larma MAIL_TO om minst så här många procent av flödena gav fel i en körning
 FEED_ALERT_PERCENT = int(os.getenv("FEED_ALERT_PERCENT", "30"))
+# Kostnad: larm till MAIL_TO när månadens kostnad når så här många dollar (0 = av)
+COST_ALERT_USD = float(os.getenv("COST_ALERT_USD", "0"))
+MODEL_PRICES = os.getenv("MODEL_PRICES", "")          # egna priser, "modell=in/ut,..." i USD per miljon tokens
+USD_SEK = float(os.getenv("USD_SEK", "0"))             # växelkurs för att visa kronor (0 = bara dollar)
 
 # Vakten (python -m app.watchdog), körs på en annan maskin och övervakar appen via /health
 WATCH_URL = os.getenv("WATCH_URL", "")                                     # t.ex. http://<nas>:8091

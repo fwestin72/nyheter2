@@ -3,10 +3,11 @@ import json
 import logging
 import re
 import threading
+from zoneinfo import ZoneInfo
 
 import anthropic
 
-from . import config, db
+from . import config, cost, db
 from . import mailer
 from .fetch import article_body, fetch_feeds, title_only
 
@@ -142,6 +143,47 @@ def _billing_alert(conn, run_id, reason, ex):
         return f"larmmejlet kunde inte skickas: {mail_ex}"
 
 
+def _run_cost(usage):
+    """Körningens kostnad i USD, eller None om något anrop gick till en modell med okänt pris."""
+    return None if usage["unknown"] else round(usage["cost"], 6)
+
+
+def month_start_utc(now=None):
+    """Början av innevarande månad (lokal tid) som UTC-sträng, för jämförelse med runs.started_at."""
+    now = now or dt.datetime.now(ZoneInfo(config.TZ))
+    start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return start.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def _cost_alert(conn, run_id):
+    """Mejlar MAIL_TO när månadens kostnad når COST_ALERT_USD. Högst ett larm per månad."""
+    if config.COST_ALERT_USD <= 0:
+        return None
+    since = month_start_utc()
+    total = conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM runs WHERE started_at >= ?", (since,)).fetchone()[0]
+    if total < config.COST_ALERT_USD:
+        return None
+    if conn.execute("SELECT 1 FROM runs WHERE started_at >= ? AND cost_alert=1", (since,)).fetchone():
+        return None  # redan larmat den här månaden
+    to = mailer.fixed_recipients()
+    if not (mailer.enabled() and to):
+        return "inget kostnadslarm skickat (mejl är inte konfigurerat)"
+    text = (
+        f"Nyhetsappens kostnad den här månaden är {cost.money(total)}, vilket är över gränsen "
+        f"{cost.money(config.COST_ALERT_USD)} (COST_ALERT_USD).\n\n"
+        "Kostnaden per körning och månad syns på appens Status-sida. Inget mer larm skickas den här månaden."
+    )
+    try:
+        for addr in to:
+            mailer.send_simple(addr, "Nyhetsappen: månadens kostnad är över gränsen", text)
+    except Exception as mail_ex:  # noqa: BLE001
+        log.exception("Kostnadslarmet kunde inte skickas")
+        return f"kostnadslarmet kunde inte skickas: {mail_ex}"
+    conn.execute("UPDATE runs SET cost_alert=1 WHERE id=?", (run_id,))
+    conn.commit()
+    return f"kostnadslarm mejlat till {', '.join(to)}"
+
+
 def _health_problems(conn, run_id, error):
     """Problemen i körningen: {"error": text} om den misslyckades, {"feeds": text} om många flöden gav fel."""
     problems = {}
@@ -213,6 +255,11 @@ def _ask(client, model, system, prompt, max_tokens, usage, think=False):
     )
     usage["in"] += msg.usage.input_tokens
     usage["out"] += msg.usage.output_tokens
+    c = cost.cost(model, msg.usage.input_tokens, msg.usage.output_tokens)
+    if c is None:
+        usage["unknown"] = True  # okänt pris: kostnaden för körningen blir okänd
+    else:
+        usage["cost"] += c
     text = "".join(b.text for b in msg.content if b.type == "text")
     if not text.strip():
         raise RuntimeError(f"Tomt svar från modellen (stop_reason={msg.stop_reason})")
@@ -317,7 +364,7 @@ def run_once():
         log.info("En körning pågår redan.")
         return
     conn = db.connect()
-    usage = {"in": 0, "out": 0}
+    usage = {"in": 0, "out": 0, "cost": 0.0, "unknown": False}
     run_id = conn.execute(
         "INSERT INTO runs(started_at, status) VALUES (?, 'running')", (db.now_utc(),)
     ).lastrowid
@@ -407,8 +454,8 @@ def run_once():
         if len(articles) >= config.MAX_ARTICLES:
             message += f" · artikelgränsen ({config.MAX_ARTICLES}) nådd, äldre artiklar kom inte med"
         conn.execute(
-            "UPDATE runs SET finished_at=?, status='ok', message=?, input_tokens=?, output_tokens=? WHERE id=?",
-            (db.now_utc(), message, usage["in"], usage["out"], run_id),
+            "UPDATE runs SET finished_at=?, status='ok', message=?, input_tokens=?, output_tokens=?, cost_usd=? WHERE id=?",
+            (db.now_utc(), message, usage["in"], usage["out"], _run_cost(usage), run_id),
         )
         conn.commit()
         if mailer.enabled():
@@ -428,8 +475,8 @@ def run_once():
         else:
             health_error = str(ex)[:300]
         conn.execute(
-            "UPDATE runs SET finished_at=?, status='error', message=?, input_tokens=?, output_tokens=? WHERE id=?",
-            (db.now_utc(), message, usage["in"], usage["out"], run_id),
+            "UPDATE runs SET finished_at=?, status='error', message=?, input_tokens=?, output_tokens=?, cost_usd=? WHERE id=?",
+            (db.now_utc(), message, usage["in"], usage["out"], _run_cost(usage), run_id),
         )
     finally:
         try:
@@ -438,6 +485,12 @@ def run_once():
                 conn.execute("UPDATE runs SET message = COALESCE(message, '') || ? WHERE id=?", (f" · {note}", run_id))
         except Exception:  # noqa: BLE001
             log.exception("Hälsokontrollen misslyckades")
+        try:
+            note = _cost_alert(conn, run_id)
+            if note:
+                conn.execute("UPDATE runs SET message = COALESCE(message, '') || ? WHERE id=?", (f" · {note}", run_id))
+        except Exception:  # noqa: BLE001
+            log.exception("Kostnadskontrollen misslyckades")
         conn.commit()
         conn.close()
         _lock.release()
