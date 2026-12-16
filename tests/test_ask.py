@@ -259,3 +259,79 @@ def test_tom_fraga_loggar_mejlets_delar(box, answers):
     with db.connect() as conn:
         action = conn.execute("SELECT action FROM inbox_log ORDER BY id DESC LIMIT 1").fetchone()["action"]
     assert action == "fråga (tom) [text/html]"
+
+
+def add_article(title, summary="", body=None, source="BBC", days_ago=1):
+    published = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days_ago)).isoformat(timespec="seconds")
+    with db.connect() as conn:
+        aid = conn.execute(
+            "INSERT INTO articles(source, region, url, title, summary, body, published, fetched_at) VALUES (?,?,?,?,?,?,?,?)",
+            (source, "R", f"https://x.invalid/{title}", title, summary, body, published, published),
+        ).lastrowid
+        conn.commit()
+        return aid
+
+
+def test_artikelsokning_med_fulltextindex(app):
+    a = add_article("Vapenvila i Gaza", "Israel och Hamas enades.")
+    b = add_article("Börsen stiger", "Inget om Mellanöstern.")
+    c = add_article("Nytt", "Samtal om vapenvilan pågår i Kairo.")
+    d = add_article("Räntebesked", body="Riksbanken lämnar räntan oförändrad. " * 10)
+    with db.connect() as conn:
+        assert [r["id"] for r in ask.search_articles(conn, ["vapenvila"], 10)] == [a, c]  # rubrik först, ordbörjan
+        assert [r["id"] for r in ask.search_articles(conn, ["vapenvila"], 10, exclude=[a])] == [c]
+        assert [r["id"] for r in ask.search_articles(conn, ["riksbank"], 10)] == [d]  # även i hela texten
+        assert [r["id"] for r in ask.search_articles(conn, ["räntan"], 10)] == [d]  # å, ä och ö
+        assert ask.search_articles(conn, ["ab", "\"*"], 10) == [] and ask.search_articles(conn, ["gaza"], 0) == []
+        conn.execute("DELETE FROM articles WHERE id=?", (a,))
+        conn.execute("UPDATE articles SET title='Vapenvila på börsen' WHERE id=?", (b,))
+        conn.commit()
+        assert [r["id"] for r in ask.search_articles(conn, ["vapenvila"], 10)] == [b, c]  # indexet följer tabellen
+
+
+def test_index_byggs_for_befintliga_artiklar(app):
+    with db.connect() as conn:
+        conn.executescript("DROP TRIGGER articles_fts_ins; DROP TRIGGER articles_fts_del; "
+                           "DROP TRIGGER articles_fts_upd; DROP TABLE articles_fts;")
+    add_article("Vapenvila i Gaza")
+    db.init()
+    with db.connect() as conn:
+        assert len(ask.search_articles(conn, ["gaza"], 5)) == 1
+
+
+def test_svar_fran_artiklar_som_aldrig_skickades_ut(box, answers, app):
+    add_subscriber()
+    add_article("Jordbävning i Chile", "Ett skalv med magnituden 6 drabbade norra Chile.", source="El País")
+    answers.api(terms="jordbävning chile skalv")
+    box(mail(SUB, "fråga: har det varit jordbävning i Chile?"))
+    assert answers[-1][2].startswith(ANSWER)
+    prompt = app.prompts[-1][1]
+    assert "Andra artiklar från nyhetsflödena" in prompt and "| El País | Jordbävning i Chile — Ett skalv" in prompt
+    assert "Utskickade nyheter" not in prompt
+
+
+def test_utdrag_ur_kallartiklarna_for_de_basta_nyheterna(app, monkeypatch):
+    monkeypatch.setattr(config, "ASK_DEEP_STORIES", 1)
+    long_body = "Detaljerad bakgrund om förhandlingarna i Kairo. " * 10
+    a1 = add_article("Källa 1", body=long_body, source="Al Jazeera")
+    a2 = add_article("Källa 2", body="kort")  # för kort för att räknas som text
+    add_story("Vapenvila i Gaza", "Sammanfattning.", days_ago=1)
+    add_story("Gaza igen", "Mer.", days_ago=2)
+    with db.connect() as conn:
+        conn.execute("UPDATE stories SET article_ids=?", (json.dumps([a1, a2]),))
+        conn.commit()
+        stories = ask.search(conn, ["gaza"], 10)
+        text = ask.material(conn, stories, [])
+        assert text.count("Utdrag ur Al Jazeera: Detaljerad bakgrund") == 1  # bara den första nyheten
+        assert "kort" not in text
+        assert ask.source_texts(conn, {"article_ids": "inte json"}) == []
+        assert ask.source_texts(conn, {"article_ids": None}) == []
+
+
+def test_korningen_sparar_artiklarnas_id(app):
+    from conftest import CLUSTER_OK, STORY_OK
+    app.api(ok(CLUSTER_OK), ok(STORY_OK))
+    app.run()
+    with db.connect() as conn:
+        ids = [json.loads(r["article_ids"]) for r in conn.execute("SELECT article_ids FROM stories ORDER BY rank")]
+    assert ids == [[1, 2], [3, 4], [5, 6]]

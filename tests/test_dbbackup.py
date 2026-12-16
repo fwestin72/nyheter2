@@ -132,3 +132,15 @@ def test_fetch_ssh_fel(monkeypatch):
                         lambda cmd, **kw: subprocess.CompletedProcess(cmd, 255, stdout=b"", stderr=b"Permission denied"))
     with pytest.raises(RuntimeError, match="Permission denied"):
         dbbackup.fetch("admin@nas", "/k")
+
+
+def test_larm_nar_disken_borjar_bli_full(setup, monkeypatch):
+    tmp, mails = setup
+    data = make_db(tmp / "src.db")
+    Usage = type("U", (), {})
+    full = Usage(); full.total, full.free = 100, 5
+    monkeypatch.setattr(dbbackup.shutil, "disk_usage", lambda p: full)
+    assert dbbackup.run(DAY, fetcher=lambda t, k: data)  # kopian sparas ändå
+    assert len(mails) == 1 and "börjar bli full" in mails[0][0] and "5 %" in mails[0][1]
+    full.free = 50
+    assert dbbackup.check_space(str(tmp / "backup"), 1) is False

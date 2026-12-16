@@ -470,9 +470,10 @@ def run_once():
             sources = [{"source": articles[i]["source"], "url": articles[i]["url"], "title": articles[i]["title"]} for i in ids]
             rank += 1
             conn.execute(
-                "INSERT INTO stories(run_id, rank, section, headline, body, sources, update_of) VALUES (?,?,?,?,?,?,?)",
+                "INSERT INTO stories(run_id, rank, section, headline, body, sources, update_of, article_ids) "
+                "VALUES (?,?,?,?,?,?,?,?)",
                 (run_id, rank, section, story.get("rubrik", "").strip(), story.get("text", "").strip(),
-                 json.dumps(sources, ensure_ascii=False), prev_story["id"] if prev_story else None),
+                 json.dumps(sources, ensure_ascii=False), prev_story["id"] if prev_story else None, json.dumps(ids)),
             )
             conn.commit()
 

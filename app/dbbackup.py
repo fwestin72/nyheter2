@@ -16,6 +16,7 @@ import gzip
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sqlite3
 import sys
@@ -90,6 +91,20 @@ def prune(folder, today, keep_days, keep_months):
     return removed
 
 
+def check_space(folder, latest_size):
+    """Mejlar MAIL_TO när disken har mindre än BACKUP_MIN_FREE_PERCENT ledigt. Returnerar True om det larmade."""
+    usage = shutil.disk_usage(folder)
+    free = 100 * usage.free / usage.total
+    if free >= config.BACKUP_MIN_FREE_PERCENT:
+        return False
+    total = sum(os.path.getsize(os.path.join(folder, n)) for n in os.listdir(folder) if NAME.match(n))
+    _send("Nyhetsappen: disken för säkerhetskopiorna börjar bli full",
+          f"Bara {free:.0f} % ({usage.free / 1e9:.1f} GB) är ledigt på disken med säkerhetskopiorna i {folder}.\n\n"
+          f"Kopiorna tar {total / 1e9:.1f} GB, den senaste {latest_size / 1e6:.0f} MB. Minska BACKUP_KEEP_DAYS "
+          "eller BACKUP_KEEP_MONTHS, eller byt till ett större minneskort.")
+    return True
+
+
 def run(today=None, fetcher=fetch):
     """En säkerhetskopiering. Returnerar True om den lyckades."""
     today = today or dt.date.today()
@@ -101,6 +116,7 @@ def run(today=None, fetcher=fetch):
         removed = prune(config.BACKUP_DIR, today, config.BACKUP_KEEP_DAYS, config.BACKUP_KEEP_MONTHS)
         log.info("Sparade %s (%d nyheter, %.1f MB). Borttagna: %s", path, stories,
                  os.path.getsize(path) / 1e6, ", ".join(removed) or "inga")
+        check_space(config.BACKUP_DIR, os.path.getsize(path))
         return True
     except Exception as ex:  # noqa: BLE001
         log.exception("Säkerhetskopian misslyckades")

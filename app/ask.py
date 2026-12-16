@@ -2,7 +2,10 @@
 
 1. Haiku (CLUSTER_MODEL) gör om frågan till sökord, med varianter och synonymer.
 2. De utskickade nyheterna (stories) söks igenom. De ASK_MAX_STORIES mest relevanta väljs, rubriken väger tyngst.
-3. Sonnet (WRITE_MODEL) skriver ett svar på svenska som bara bygger på de nyheterna.
+   För de ASK_DEEP_STORIES bästa tas också utdrag ur källartiklarna med (stories.article_ids -> articles.body).
+   Dessutom söks alla sparade RSS-artiklar (rubrik, ingress, text) och de ASK_MAX_ARTICLES bästa tas med,
+   så att det går att fråga om sådant som aldrig kom med i ett utskick.
+3. Sonnet (WRITE_MODEL) skriver ett svar på svenska som bara bygger på det materialet.
 4. Bara svaret mejlas, utan källor eller hänvisningar.
 
 Bara prenumeranter och MAIL_TO får fråga. Prenumeranter får ASK_PER_USER_DAY frågor per dygn och
@@ -10,6 +13,7 @@ alla prenumeranter tillsammans ASK_MAX_PER_DAY. MAIL_TO har ingen gräns. Kostna
 """
 import datetime as dt
 import html
+import json
 import logging
 import re
 from zoneinfo import ZoneInfo
@@ -50,13 +54,14 @@ Krav:
 - Skriv svaret som en egen sammanhängande text. Hänvisa inte till nyheterna, källorna eller numren.
 - Står svaret inte i nyheterna: säg det kort och vad nyheterna faktiskt tar upp. Hitta aldrig på något.
 - Ren text utan rubriker, punktlistor eller fetstil.
+- De utskickade nyheterna är sammanfattningar som läsaren har fått. Utdragen och de andra artiklarna är
+  råmaterial från nyhetsflödena, på olika språk; använd dem för detaljer och för sådant som inte kom med.
 
 <fråga>
 {question}
 </fråga>
 
-Nyheter (datum | sektion | rubrik, sedan texten):
-{stories}"""
+{material}"""
 
 
 # Här börjar citerad text eller signatur i ett svar: "> ...", "-- ", "Den 16 dec. 2026 skrev Anna:",
@@ -145,29 +150,101 @@ def _used(conn, sender=None):
     return conn.execute(q, args).fetchone()[0]
 
 
-def search(conn, terms, limit):
-    """Nyheter som matchar sökorden (ordbörjan), mest relevanta först och nyast vid lika."""
-    words = [w for w in {t.lower().strip(".,:;!?\"'()") for t in terms} if len(w) >= 3][:15]
-    if not words:
-        return []
-    like = " OR ".join(["lower(s.headline) LIKE ? OR lower(s.body) LIKE ?"] * len(words))
-    args = [a for w in words for a in (f"%{w}%", f"%{w}%")]
-    rows = conn.execute(
-        "SELECT s.id, s.section, s.headline, s.body, s.sources, r.started_at FROM stories s "
-        f"JOIN runs r ON r.id = s.run_id WHERE {like}", args,
-    ).fetchall()
+def _words(terms):
+    return [w for w in dict.fromkeys(t.lower().strip(".,:;!?\"'()") for t in terms) if len(w) >= 3][:15]
+
+
+def _rank(rows, words, title, texts, date, limit):
+    """Poängsätter rader: ordet måste stå i början av ett ord, träff i rubriken väger tre gånger så mycket
+    och varje sökord som finns med ger ett grundvärde. Mest relevanta först, nyast vid lika."""
     patterns = [re.compile(r"(?<!\w)" + re.escape(w), re.IGNORECASE) for w in words]
     scored = []
     for row in rows:
         score = 0
         for p in patterns:
-            h, b = len(p.findall(row["headline"] or "")), len(p.findall(row["body"] or ""))
+            h = len(p.findall(row[title] or ""))
+            b = sum(len(p.findall(row[t] or "")) for t in texts)
             if h or b:
-                score += 3 * h + min(b, 3) + 2  # varje ord som finns med ger ett grundvärde
+                score += 3 * h + min(b, 3) + 2
         if score:
-            scored.append((score, row["started_at"], row))
+            scored.append((score, row[date] or "", row))
     scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
     return [row for _, _, row in scored[:limit]]
+
+
+def _like(columns, words):
+    where = " OR ".join(f"lower({c}) LIKE ?" for _ in words for c in columns)
+    return where, [f"%{w}%" for w in words for _ in columns]
+
+
+def search(conn, terms, limit):
+    """Utskickade nyheter som matchar sökorden, mest relevanta först."""
+    words = _words(terms)
+    if not words:
+        return []
+    where, args = _like(("s.headline", "s.body"), words)
+    rows = conn.execute(
+        "SELECT s.id, s.section, s.headline, s.body, s.sources, s.article_ids, r.started_at FROM stories s "
+        f"JOIN runs r ON r.id = s.run_id WHERE {where}", args,
+    ).fetchall()
+    return _rank(rows, words, "headline", ("body",), "started_at", limit)
+
+
+def search_articles(conn, terms, limit, exclude=()):
+    """Sparade RSS-artiklar (rubrik, ingress och i förekommande fall hela texten) som matchar sökorden.
+
+    Använder fulltextindexet articles_fts: varje sökord som ordbörjan ("gaza"*), något av dem räcker,
+    rangordnat med bm25 där rubriken väger tre gånger så mycket.
+    """
+    words = [re.sub(r"[^\w]", "", w) for w in _words(terms)]
+    words = [w for w in words if len(w) >= 3]
+    if not words or limit <= 0:
+        return []
+    query = " OR ".join(f'"{w}"*' for w in words)
+    skip = set(exclude)
+    rows = conn.execute(
+        "SELECT a.id, a.source, a.title, a.summary, a.body, a.published FROM articles_fts "
+        "JOIN articles a ON a.id = articles_fts.rowid WHERE articles_fts MATCH ? "
+        "ORDER BY bm25(articles_fts, 3.0, 1.0, 1.0) LIMIT ?",
+        (query, limit + len(skip)),
+    ).fetchall()
+    return [r for r in rows if r["id"] not in skip][:limit]
+
+
+def source_texts(conn, story, per_story=2, chars=1500):
+    """Utdrag ur artiklarna som nyheten skrevs från (de med hämtad text)."""
+    try:
+        ids = json.loads(story["article_ids"] or "[]")
+    except (ValueError, TypeError):
+        return []
+    if not ids:
+        return []
+    rows = conn.execute(
+        f"SELECT id, source, body FROM articles WHERE id IN ({','.join('?' * len(ids))}) AND length(body) >= 200",
+        ids,
+    ).fetchall()
+    return [r for r in rows][:per_story]
+
+
+def material(conn, stories, articles):
+    """Texten Claude får: utskickade nyheter (de första med utdrag ur källorna) och andra artiklar."""
+    parts = []
+    if stories:
+        blocks = []
+        for n, s in enumerate(stories):
+            block = f"{_local_date(s['started_at'])} | {s['section']} | {s['headline']}\n{s['body']}"
+            if n < config.ASK_DEEP_STORIES:
+                for a in source_texts(conn, s):
+                    block += f"\nUtdrag ur {a['source']}: {a['body'][:1500]}"
+            blocks.append(block)
+        parts.append("Utskickade nyheter (datum | sektion | rubrik, sedan texten):\n" + "\n\n".join(blocks))
+    if articles:
+        lines = []
+        for a in articles:
+            text = (a["summary"] or "") or (a["body"] or "")[:300]
+            lines.append(f"{_local_date(a['published'])} | {a['source']} | {a['title']}" + (f" — {text}" if text else ""))
+        parts.append("Andra artiklar från nyhetsflödena (datum | källa | rubrik — ingress):\n" + "\n".join(lines))
+    return "\n\n".join(parts)
 
 
 def _local_date(iso):
@@ -216,23 +293,21 @@ def handle(conn, sender, question):
         terms = pipeline._ask(client, config.CLUSTER_MODEL, TERMS_SYSTEM,
                               TERMS_PROMPT.format(question=question), 1000, usage).split()
         stories = search(conn, terms, config.ASK_MAX_STORIES)
-        if not stories:
+        used = [i for s in stories for i in json.loads(s["article_ids"] or "[]")]
+        articles = search_articles(conn, terms, config.ASK_MAX_ARTICLES, exclude=used)
+        if not stories and not articles:
             oldest = conn.execute("SELECT MIN(r.started_at) FROM stories s JOIN runs r ON r.id=s.run_id").fetchone()[0]
             since = f" sedan {_local_date(oldest)}" if oldest else ""
             _log(conn, sender, "inga träffar", usage, unlimited)
             mailer.send_simple(
                 sender, _subject(question),
-                f"Hej!\n\nJag hittade inga nyheter om det bland dem som har skickats ut{since}. "
-                "Svaren bygger bara på de utskickade nyheterna.\n\nDin fråga: " + question + "\n",
+                f"Hej!\n\nJag hittade inga nyheter om det{since}.\n\nDin fråga: " + question + "\n",
             )
             return (sender, f"fråga (inga träffar, {cost.money(usage['cost'])})")
-        listing = "\n\n".join(
-            f"{_local_date(s['started_at'])} | {s['section']} | {s['headline']}\n{s['body']}"
-            for s in stories
-        )
         answer = pipeline._ask(
             client, config.WRITE_MODEL, ANSWER_SYSTEM,
-            ANSWER_PROMPT.format(today=dt.date.today().isoformat(), question=question, stories=listing), 3000, usage,
+            ANSWER_PROMPT.format(today=dt.date.today().isoformat(), question=question,
+                                 material=material(conn, stories, articles)), 3000, usage,
         ).strip()
     except Exception as ex:  # noqa: BLE001
         log.exception("Frågan kunde inte besvaras")
@@ -251,7 +326,7 @@ def handle(conn, sender, question):
         sender, _subject(question),
         f"{answer}{left}\n",
     )
-    return (sender, f"fråga besvarad ({len(stories)} nyheter, {cost.money(usage['cost'])})")
+    return (sender, f"fråga besvarad ({len(stories)} nyheter, {len(articles)} artiklar, {cost.money(usage['cost'])})")
 
 
 def _subject(question):
