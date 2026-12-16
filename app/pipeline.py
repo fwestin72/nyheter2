@@ -184,6 +184,35 @@ def _cost_alert(conn, run_id):
     return f"kostnadslarm mejlat till {', '.join(to)}"
 
 
+def _credit_alert(conn):
+    """Mejlar MAIL_TO när det beräknade saldot är under CREDIT_ALERT_USD. Ett larm per angivet saldo."""
+    if config.CREDIT_ALERT_USD <= 0:
+        return None
+    b = cost.balance(conn)
+    if not b or b["alerted"] or b["left"] >= config.CREDIT_ALERT_USD:
+        return None
+    to = mailer.fixed_recipients()
+    if not (mailer.enabled() and to):
+        return "inget saldolarm skickat (mejl är inte konfigurerat)"
+    daily = cost.per_day(conn)
+    days = f" Det räcker ungefär {b['left'] / daily:.0f} dagar till." if daily else ""
+    text = (
+        f"Det beräknade saldot på Claude-kontot är {cost.money(b['left'])}, under gränsen "
+        f"{cost.money(config.CREDIT_ALERT_USD)} (CREDIT_ALERT_USD).{days}\n\n"
+        "Fyll på i Claude Console (Settings → Billing) och ange sedan det nya saldot på appens Status-sida. "
+        "Saldot är en uppskattning: kontrollera det faktiska beloppet i Console."
+    )
+    try:
+        for addr in to:
+            mailer.send_simple(addr, "Nyhetsappen: saldot på Claude-kontot börjar ta slut", text)
+    except Exception as mail_ex:  # noqa: BLE001
+        log.exception("Saldolarmet kunde inte skickas")
+        return f"saldolarmet kunde inte skickas: {mail_ex}"
+    conn.execute("UPDATE credit SET alerted=1 WHERE id=?", (b["id"],))
+    conn.commit()
+    return f"saldolarm mejlat till {', '.join(to)}"
+
+
 def _health_problems(conn, run_id, error):
     """Problemen i körningen: {"error": text} om den misslyckades, {"feeds": text} om många flöden gav fel."""
     problems = {}
@@ -485,6 +514,12 @@ def run_once():
                 conn.execute("UPDATE runs SET message = COALESCE(message, '') || ? WHERE id=?", (f" · {note}", run_id))
         except Exception:  # noqa: BLE001
             log.exception("Hälsokontrollen misslyckades")
+        try:
+            note = _credit_alert(conn)
+            if note:
+                conn.execute("UPDATE runs SET message = COALESCE(message, '') || ? WHERE id=?", (f" · {note}", run_id))
+        except Exception:  # noqa: BLE001
+            log.exception("Saldokontrollen misslyckades")
         try:
             note = _cost_alert(conn, run_id)
             if note:

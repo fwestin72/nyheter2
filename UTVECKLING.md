@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 16 december 2026 (version 28).
+Senast uppdaterad: 16 december 2026 (version 29).
 
 ---
 
@@ -218,7 +218,8 @@ Webbsidor och funktioner:
 | `POST /run` | startar en körning direkt |
 | `GET /kallor?dagar=30` | statistik per källa för perioden (7, 30, 90, 365 dagar eller 0 = allt): i hur många nyheter källan fanns med, andel, senast med, hur många av de sparade artiklarna som kom med, flödets status och hur många händelser som hoppades över för att de bara hade rubriker. Källor som inte varit med i någon nyhet listas överst |
 | `GET /installningar` | alla inställningar grupperade och förklarade, hur länge data sparas, databasens storlek. Hemligheter visas bara som satt/saknas |
-| `GET /status` | körningar, kostnad (denna månad med prognos, förra månaden, snitt per körning, per månad och per körning), Claudes grupperingssvar, prenumeranter, flödesstatus |
+| `POST /saldo` | sparar saldot på Claude-kontot (`amount`, t.ex. `18,57`) i tabellen `credit` |
+| `GET /status` | körningar, beräknat saldo med formulär, kostnad (denna månad med prognos, förra månaden, snitt per körning, per månad och per körning), Claudes grupperingssvar, prenumeranter, flödesstatus |
 | `GET /health` | maskinläsbar status för vakten (JSON): version, körtider, schemaläggaren, senaste körningen |
 | `POST /mail-test` | skickar senaste sammanfattningen **bara** till `MAIL_TO` |
 | `POST /inbox-check` | läser brevlådan direkt |
@@ -246,6 +247,7 @@ HTML byggs med f-strängar och `html.escape()`, utan mallmotor. Sidan har stöd 
 | `MAIL_TO` | – | Fasta mottagare, kommaseparerade. |
 | `FEED_ALERT_PERCENT` | `30` | Hälsolarm när minst så här många procent av flödena ger fel i en körning. |
 | `COST_ALERT_USD` | `0` | Larm till `MAIL_TO` när månadens kostnad når så här många dollar. Högst ett larm per månad. 0 = av. |
+| `CREDIT_ALERT_USD` | `2` | Larm till `MAIL_TO` när det beräknade saldot är under så här många dollar. Ett larm per angivet saldo. 0 = av. |
 | `USD_SEK` | `0` | Växelkurs för att också visa kostnaden i kronor. 0 = bara dollar. |
 | `MODEL_PRICES` | tom | Egna priser som ersätter eller kompletterar de inbyggda, till exempel `claude-haiku-5-5=0.10/0.50` (USD per miljon tokens in/ut). |
 | `WATCH_URL` | tom | Bara för vakten: appens adress, till exempel `http://<nas>:8091`. |
@@ -316,6 +318,13 @@ Sedan version 28 räknar appen ut kostnaden för varje körning (`app/cost.py`):
 - `COST_ALERT_USD` ger ett larmmejl när månadens kostnad når gränsen. Larmet markeras med `runs.cost_alert`, så att det kommer högst en gång per månad. Misslyckas mejlet görs ett nytt försök vid nästa körning.
 - Beloppen är uppskattningar från listpris. Rabatter, skatt och växelkurs syns bara i Claude Console.
 
+**Saldo (version 29).** API:t visar inte kontots saldo, så det anges för hand på Status (`POST /saldo`) efter varje påfyllning och sparas i tabellen `credit`.
+- `cost.balance()` ger det beräknade saldot: senast angivna belopp minus `cost_usd` för körningarna som startat efter det. Körningar med okänd kostnad räknas och visas, men dras inte av.
+- `cost.per_day()` är snittkostnaden per körning de senaste 30 dagarna gånger antalet `RUN_TIMES`. Status visar hur många dagar saldot räcker.
+- `_credit_alert()` mejlar `MAIL_TO` när saldot är under `CREDIT_ALERT_USD`, en gång per angivet saldo (`credit.alerted`).
+- Saldot räknar bara den här appen. Används samma Claude-konto till annat blir det för högt, så stäm av mot Console ibland.
+- Larmet när krediterna faktiskt är slut (version 11) finns kvar och bygger på API:ts felkod, inte på den här uppskattningen.
+
 ---
 
 ## 8. Utveckla och testa
@@ -345,6 +354,7 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | `test_articles.py` | Gränsen `MAX_ARTICLES` |
 | `test_inbox.py` | Prenumeration med dubbel bekräftelse, POP3-uppkopplingen och fel |
 | `test_mailer.py` | SMTP-uppkopplingen (starttls/ssl/none), ett mejl per mottagare, mejlrubriker |
+| `test_balance.py` | Saldot: tolkning av belopp, beräkning, dagar kvar, formuläret på Status, saldolarm en gång per angivet saldo |
 | `test_cost.py` | Kostnad per anrop och körning, egna priser, kostnadsavsnittet på Status, kostnadslarm en gång per månad |
 | `test_sources.py` | Sidan Källor: nyheter per källa och period, träffandel, borttagna källor, bara rubrik |
 | `test_settings.py` | Sidan Inställningar: lagring, alla inställningar, inga hemligheter |
@@ -412,3 +422,4 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | 26 | Säkerhetskopia av databasen varje natt till vaktens maskin (`app/dbbackup.py`), via en SSH-nyckel som bara kan läsa databasen. 16 december 2026 |
 | 27 | Ny sida Källor (`/kallor`) med statistik per källa: hur ofta varje källa kommer med i nyheterna och hur många av dess artiklar som används. 16 december 2026 |
 | 28 | Kostnad per körning från tokens och listpris per modell, översikt på Status (månad, prognos, snitt, per månad) och kostnadslarm `COST_ALERT_USD`. 16 december 2026 |
+| 29 | Beräknat saldo på Claude-kontot: anges på Status, minskas med körningarnas kostnad, visar hur många dagar det räcker och larmar under `CREDIT_ALERT_USD`. 16 december 2026 |

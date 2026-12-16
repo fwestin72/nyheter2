@@ -235,6 +235,46 @@ def health():
     }
 
 
+def _balance_section(b, daily):
+    """Beräknat saldo på Claude-kontot och ett formulär för att ange saldot efter påfyllning."""
+    out = ["<h2>Saldo</h2>"]
+    if b:
+        left = cost.money(b["left"])
+        cls = "err" if config.CREDIT_ALERT_USD > 0 and b["left"] < config.CREDIT_ALERT_USD else "ok"
+        days = f" Räcker ungefär <b>{max(b['left'], 0) / daily:.0f} dagar</b> till." if daily else ""
+        unknown = f" {b['unknown']} körningar har okänd kostnad och är inte avdragna." if b["unknown"] else ""
+        out.append(
+            f"<p>Beräknat saldo: <b class='{cls}'>{left}</b>.{days}</p>"
+            f"<p class='meta'>Angivet {cost.money(b['amount'])} den {_fmt_short(b['set_at'])}, "
+            f"därefter {cost.money(b['spent'])} i kostnad.{unknown}</p>"
+        )
+    else:
+        out.append("<p class='meta'>Inget saldo angivet. Skriv in saldot som Claude Console visar.</p>")
+    alert = cost.money(config.CREDIT_ALERT_USD) if config.CREDIT_ALERT_USD > 0 else "av"
+    out.append(
+        "<form method='post' action='/saldo' class='meta'>Saldo i Console nu (USD): "
+        "<input name='amount' size='8' placeholder='18.57'> <button class='btn'>Spara</button></form>"
+        f"<p class='meta'>Saldolarm under {html.escape(alert)} (<code>CREDIT_ALERT_USD</code>). Saldot är en uppskattning "
+        "från listpris och räknar bara den här appen: kontrollera det faktiska beloppet i Console och ange det igen "
+        "efter varje påfyllning.</p>"
+    )
+    return out
+
+
+@app.post("/saldo")
+def set_balance(amount: str = Form(...)):
+    try:
+        value = cost.parse_amount(amount)
+    except ValueError:
+        page = _page("Fel – Nyheter", f"<p>Ogiltigt belopp: {html.escape(amount)}</p>"
+                                      "<p><a href='/status'>← Tillbaka</a></p>")
+        page.status_code = 400
+        return page
+    with db.connect() as conn:
+        cost.set_balance(conn, value)
+    return RedirectResponse("/status", status_code=303)
+
+
 def _cost_section(runs, now=None):
     """Kostnad: denna månad med prognos, snitt per körning och en tabell per månad (senaste 12)."""
     now = now or dt.datetime.now(TZ)
@@ -297,6 +337,8 @@ def status():
         all_runs = conn.execute(
             "SELECT started_at, input_tokens, output_tokens, cost_usd FROM runs WHERE started_at IS NOT NULL"
         ).fetchall()
+        credit = cost.balance(conn)
+        daily = cost.per_day(conn)
 
     out = [
         "<header><h1>Status</h1><nav><a href='/'>← Nyheter</a><a href='/kallor'>Källor</a><a href='/installningar'>Inställningar</a></nav></header>",
@@ -305,6 +347,7 @@ def status():
         f"<p class='meta'>Fasta mottagare: {html.escape(config.MAIL_TO) if mailer.enabled() and config.MAIL_TO else 'inga'} "
         "<form method='post' action='/mail-test' style='display:inline'><button class='btn'>Skicka testmejl</button></form></p>",
     ]
+    out += _balance_section(credit, daily)
     out += _cost_section(all_runs)
     out.append("<h2>Körningar</h2><table><tr><th>Start</th><th>Status</th><th>Info</th><th>Tokens in/ut</th><th>Kostnad</th></tr>")
     for r in runs:
@@ -410,6 +453,8 @@ def _settings():
         ("Kostnad", [
             ("COST_ALERT_USD", e(cost.money(config.COST_ALERT_USD) if config.COST_ALERT_USD > 0 else "– (av)"),
              "Larm till MAIL_TO när månadens kostnad når så här mycket. Högst ett larm per månad."),
+            ("CREDIT_ALERT_USD", e(cost.money(config.CREDIT_ALERT_USD) if config.CREDIT_ALERT_USD > 0 else "– (av)"),
+             "Larm när det beräknade saldot (anges på Status) är under så här mycket. Ett larm per angivet saldo."),
             ("USD_SEK", e(str(config.USD_SEK) if config.USD_SEK > 0 else "– (bara dollar)"), "Växelkurs för att också visa kronor."),
             ("MODEL_PRICES", e(config.MODEL_PRICES or "– (inbyggda)"), "Egna priser, modell=in/ut i USD per miljon tokens."),
         ] + [(f"Pris {m}", e(_price(p)), "USD per miljon tokens in / ut.") for m, p in cost.prices().items()

@@ -4,6 +4,9 @@ import datetime as dt
 from . import config
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS credit (
+    id INTEGER PRIMARY KEY, set_at TEXT, amount_usd REAL, alerted INTEGER DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS articles (
     id INTEGER PRIMARY KEY,
     source TEXT, region TEXT, url TEXT UNIQUE, title TEXT, summary TEXT,
