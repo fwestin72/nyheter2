@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 16 december 2026 (version 26).
+Senast uppdaterad: 16 december 2026 (version 27).
 
 ---
 
@@ -216,6 +216,7 @@ Webbsidor och funktioner:
 |---|---|
 | `GET /` | senaste sammanfattningen, eller `?run=<id>` för en äldre |
 | `POST /run` | startar en körning direkt |
+| `GET /kallor?dagar=30` | statistik per källa för perioden (7, 30, 90, 365 dagar eller 0 = allt): i hur många nyheter källan fanns med, andel, senast med, hur många av de sparade artiklarna som kom med, flödets status och hur många händelser som hoppades över för att de bara hade rubriker. Källor som inte varit med i någon nyhet listas överst |
 | `GET /installningar` | alla inställningar grupperade och förklarade, hur länge data sparas, databasens storlek. Hemligheter visas bara som satt/saknas |
 | `GET /status` | körningar, tokenförbrukning, Claudes grupperingssvar, prenumeranter, flödesstatus |
 | `GET /health` | maskinläsbar status för vakten (JSON): version, körtider, schemaläggaren, senaste körningen |
@@ -333,6 +334,7 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | `test_articles.py` | Gränsen `MAX_ARTICLES` |
 | `test_inbox.py` | Prenumeration med dubbel bekräftelse, POP3-uppkopplingen och fel |
 | `test_mailer.py` | SMTP-uppkopplingen (starttls/ssl/none), ett mejl per mottagare, mejlrubriker |
+| `test_sources.py` | Sidan Källor: nyheter per källa och period, träffandel, borttagna källor, bara rubrik |
 | `test_settings.py` | Sidan Inställningar: lagring, alla inställningar, inga hemligheter |
 | `test_title_only.py` | Källor med bara rubriker (AP och Reuters via Google News) i grupperingen och skrivandet |
 | `test_sections.py` | Sektionsval via mejl, tolkning av val, filtrering per mottagare, länkar i mejlet, välkomstmejlet, Status-sidan |
@@ -363,7 +365,6 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 - **Sökning** i tidigare nyheter, på webbsidan eller som mejlkommando (`sök Ukraina`).
 - **Veckosammanfattning:** ett extra mejl på söndagar med veckans största händelser, byggt av de sparade nyheterna.
 - **Kostnadsöversikt:** kostnad per dag och månad på statussidan, med larm över en vald gräns.
-- **Statistik per källa:** vilka flöden som kommer med i utskicken och vilka som aldrig används.
 
 ---
 
@@ -397,3 +398,4 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | 24 | Ny sida Inställningar (`/installningar`) som listar alla inställningar och visar hur länge data sparas, med länk från startsidan och Status. 16 december 2026 |
 | 25 | AP och Reuters via Google News. De ger bara rubriker, som räknas som extra källor i grupperingen men aldrig ensamma blir en nyhet. 16 december 2026 |
 | 26 | Säkerhetskopia av databasen varje natt till vaktens maskin (`app/dbbackup.py`), via en SSH-nyckel som bara kan läsa databasen. 16 december 2026 |
+| 27 | Ny sida Källor (`/kallor`) med statistik per källa: hur ofta varje källa kommer med i nyheterna och hur många av dess artiklar som används. 16 december 2026 |

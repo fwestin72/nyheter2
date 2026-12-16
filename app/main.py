@@ -3,6 +3,7 @@ import html
 import json
 import logging
 import os
+import re
 import threading
 from contextlib import asynccontextmanager
 from zoneinfo import ZoneInfo
@@ -14,6 +15,7 @@ from fastapi import FastAPI, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from . import config, db, inbox, mailer, pipeline
+from .fetch import title_only
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 TZ = ZoneInfo(config.TZ)
@@ -137,7 +139,7 @@ def index(run: int | None = None):
     out = [
         "<header><h1>Nyheter</h1><div>"
         "<form method='post' action='/run' style='display:inline'><button class='btn'>Uppdatera nu</button></form>"
-        "<nav style='display:inline'><a href='/status'>Status</a><a href='/installningar'>Inställningar</a></nav></div></header>",
+        "<nav style='display:inline'><a href='/status'>Status</a><a href='/kallor'>Källor</a><a href='/installningar'>Inställningar</a></nav></div></header>",
         f"<div class='meta'>{_fmt_long(current['finished_at']) if current else 'Ingen sammanfattning ännu'}{running}"
         f" · uppdateras {times}</div>",
     ]
@@ -245,7 +247,7 @@ def status():
         ).fetchone()
 
     out = [
-        "<header><h1>Status</h1><nav><a href='/'>← Nyheter</a><a href='/installningar'>Inställningar</a></nav></header>",
+        "<header><h1>Status</h1><nav><a href='/'>← Nyheter</a><a href='/kallor'>Källor</a><a href='/installningar'>Inställningar</a></nav></header>",
         f"<p class='meta'>Appversion: <b>{html.escape(config.VERSION)}</b></p>",
         f"<p class='meta'>Gruppering: {html.escape(config.CLUSTER_MODEL)} · Skrivande: {html.escape(config.WRITE_MODEL)} · Tokens denna månad: "
         f"{tok['i']:,} in / {tok['o']:,} ut</p>".replace(",", " "),
@@ -376,7 +378,7 @@ def settings_page():
     except OSError:
         size = "okänd"
     out = [
-        "<header><h1>Inställningar</h1><nav><a href='/'>← Nyheter</a><a href='/status'>Status</a></nav></header>",
+        "<header><h1>Inställningar</h1><nav><a href='/'>← Nyheter</a><a href='/status'>Status</a><a href='/kallor'>Källor</a></nav></header>",
         f"<p class='meta'>Appversion {html.escape(config.VERSION)}. Inställningarna ändras i <code>.env</code> "
         "på servern och gäller efter att containern startats om.</p>",
         "<article><h3>Så länge sparas data</h3>"
@@ -394,3 +396,100 @@ def settings_page():
     out.append("<p class='meta' style='margin-top:24px'>Vaktens och säkerhetskopians inställningar (<code>WATCH_*</code>, "
                "<code>BACKUP_*</code>) gäller maskinen där vakten körs och visas inte här.</p>")
     return _page("Inställningar – Nyheter", "".join(out))
+
+
+PERIODS = [(7, "7 dagar"), (30, "30 dagar"), (90, "90 dagar"), (365, "1 år"), (0, "allt")]
+SKIPPED = re.compile(r"(\d+) händelser hoppades över \(bara rubriker\)")
+
+
+def source_stats(days):
+    """Statistik per källa: hur ofta källan finns bland nyheternas källor under perioden,
+    och hur stor del av de hämtade artiklarna (som sparas KEEP_ARTICLES_DAYS dagar) som kom med."""
+    since = None
+    if days > 0:
+        since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).isoformat(timespec="seconds")
+    with db.connect() as conn:
+        where = " WHERE r.started_at >= ?" if since else ""
+        stories = conn.execute(
+            "SELECT s.sources, r.started_at FROM stories s JOIN runs r ON r.id = s.run_id" + where,
+            (since,) if since else (),
+        ).fetchall()
+        all_urls = set()
+        for row in conn.execute("SELECT sources FROM stories"):
+            all_urls.update(x.get("url") for x in json.loads(row["sources"] or "[]"))
+        articles = conn.execute("SELECT source, url FROM articles").fetchall()
+        status = {}
+        for f in conn.execute("SELECT source, ok FROM feed_status"):
+            status[f["source"]] = status.get(f["source"], True) and bool(f["ok"])
+        messages = conn.execute(
+            "SELECT message FROM runs r" + where, (since,) if since else ()
+        ).fetchall()
+
+    stats = {}
+    try:
+        feeds = config.load_feeds()
+    except OSError:
+        feeds = []
+    for source, region, url in feeds:
+        st = stats.setdefault(source, {"source": source, "region": region, "stories": 0, "last": None,
+                                       "fetched": 0, "used": 0, "in_feeds": True, "title_only": False})
+        st["title_only"] = st["title_only"] or title_only(url)
+        st["ok"] = status.get(source)
+
+    def entry(source):
+        return stats.setdefault(source, {"source": source, "region": "–", "stories": 0, "last": None, "fetched": 0,
+                                         "used": 0, "in_feeds": False, "title_only": False, "ok": None})
+
+    for row in stories:
+        for name in {x.get("source") for x in json.loads(row["sources"] or "[]")}:
+            st = entry(name)
+            st["stories"] += 1
+            st["last"] = max(st["last"] or "", row["started_at"])
+    for a in articles:
+        st = entry(a["source"])
+        st["fetched"] += 1
+        st["used"] += a["url"] in all_urls
+    skipped = sum(int(m) for r in messages for m in SKIPPED.findall(r["message"] or ""))
+    rows = sorted(stats.values(), key=lambda st: (-st["stories"], st["source"].lower()))
+    return rows, len(stories), skipped
+
+
+@app.get("/kallor", response_class=HTMLResponse)
+def sources_page(dagar: int = 30):
+    rows, total, skipped = source_stats(dagar)
+    e = html.escape
+    periods = " · ".join(
+        f"<b>{label}</b>" if d == dagar else f"<a href='/kallor?dagar={d}'>{label}</a>" for d, label in PERIODS
+    )
+    period = next((label for d, label in PERIODS if d == dagar), f"{dagar} dagar")
+    never = [r["source"] for r in rows if r["stories"] == 0 and r["in_feeds"]]
+    out = [
+        "<header><h1>Källor</h1><nav><a href='/'>← Nyheter</a><a href='/status'>Status</a>"
+        "<a href='/installningar'>Inställningar</a></nav></header>",
+        f"<p class='meta'>Period: {periods}</p>",
+        f"<p>{total} nyheter under perioden ({e(period)}). <b>Nyheter</b> är hur många av dem som källan "
+        "fanns med i. <b>Hämtade</b> och <b>Kom med</b> gäller artiklarna som finns sparade just nu "
+        f"(de senaste {config.KEEP_ARTICLES_DAYS} dagarna), oavsett period.</p>",
+    ]
+    if never:
+        out.append(f"<p class='meta'>Inte med i någon nyhet under perioden: {e(', '.join(never))}.</p>")
+    if skipped:
+        out.append(f"<p class='meta'>{skipped} händelser hoppades över under perioden eftersom de bara hade "
+                   "källor med enbart rubriker.</p>")
+    out.append("<table><tr><th>Källa</th><th>Region</th><th>Nyheter</th><th>Andel</th><th>Senast med</th>"
+               "<th>Hämtade</th><th>Kom med</th><th>Flöde</th></tr>")
+    for r in rows:
+        name = e(r["source"])
+        if r["title_only"]:
+            name += " <span class='meta'>(bara rubrik)</span>"
+        if not r["in_feeds"]:
+            name += " <span class='meta'>(inte längre i feeds.txt)</span>"
+        share = f"{100 * r['stories'] / total:.0f} %" if total else "–"
+        hit = f"{r['used']} ({100 * r['used'] / r['fetched']:.0f} %)" if r["fetched"] else "–"
+        flow = {True: "<span class='ok'>OK</span>", False: "<span class='err'>Fel</span>"}.get(r["ok"], "–")
+        cls = " class='meta'" if r["stories"] == 0 else ""
+        out.append(f"<tr{cls}><td>{name}</td><td>{e(r['region'])}</td><td>{r['stories']}</td><td>{share}</td>"
+                   f"<td>{_fmt_short(r['last']) if r['last'] else '–'}</td><td>{r['fetched']}</td>"
+                   f"<td>{hit}</td><td>{flow}</td></tr>")
+    out.append("</table>")
+    return _page("Källor – Nyheter", "".join(out))
