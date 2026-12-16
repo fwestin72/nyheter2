@@ -9,6 +9,7 @@ Bara prenumeranter och MAIL_TO får fråga. Prenumeranter får ASK_PER_USER_DAY 
 alla prenumeranter tillsammans ASK_MAX_PER_DAY. MAIL_TO har ingen gräns. Kostnaden sparas i questions.
 """
 import datetime as dt
+import html
 import logging
 import re
 from zoneinfo import ZoneInfo
@@ -58,20 +59,57 @@ Nyheter (datum | sektion | rubrik, sedan texten):
 {stories}"""
 
 
+# Här börjar citerad text eller signatur i ett svar: "> ...", "-- ", "Den 16 dec. 2026 skrev Anna:",
+# "On Wed, Dec 16 ... wrote:", Outlooks "-----Original Message-----" och "Från: ..."
+QUOTE_START = re.compile(
+    r"^(>|--\s*$|-{3,}\s*(original|ursprungligt)|(från|from|skickat|sent)\s*:|(den|on)\b.*\b(skrev|wrote)\b.*:\s*$"
+    r"|.*\b(skrev|wrote)\s*:\s*$)", re.IGNORECASE
+)
+
+
+def _part_text(part):
+    try:
+        return part.get_content()
+    except Exception:  # noqa: BLE001 (okänd teckenkodning och liknande)
+        raw = part.get_payload(decode=True) or b""
+        try:
+            return raw.decode(part.get_content_charset() or "utf-8", errors="replace")
+        except LookupError:
+            return raw.decode("utf-8", errors="replace")
+
+
+def _html_to_text(text):
+    text = re.sub(r"(?is)<(style|script|head)\b.*?</\1>", " ", text)
+    text = re.sub(r"(?i)<br\s*/?>|</(p|div|li|tr|h\d)>", "\n", text)
+    text = re.sub(r"(?is)<blockquote\b.*", "", text)  # citerat svar i HTML-mejl
+    return html.unescape(re.sub(r"<[^>]+>", "", text)).replace("\xa0", " ")
+
+
+def body_text(msg):
+    """Mejlets egen text: textdelen, eller HTML-delen som text om textdel saknas. Citat och signatur tas bort."""
+    text = ""
+    try:
+        part = msg.get_body(preferencelist=("plain",))
+        if part is not None:
+            text = _part_text(part)
+        if not text.strip():
+            part = msg.get_body(preferencelist=("html",))
+            if part is not None:
+                text = _html_to_text(_part_text(part))
+    except Exception:  # noqa: BLE001
+        log.exception("Kunde inte läsa mejlets text")
+    lines = []
+    for line in text.splitlines():
+        if QUOTE_START.match(line.strip()):
+            break
+        lines.append(line.strip())
+    return "\n".join(lines).strip()
+
+
 def parse(msg):
     """Frågan i ett mejl, eller None. Ämnesraden "fråga: ..." eller en första textrad som börjar med "fråga"."""
     subject = REPLY_PREFIX.sub("", str(msg.get("Subject", ""))).strip()
-    body_lines = []
-    try:
-        body = msg.get_body(preferencelist=("plain",))
-        if body is not None:
-            for line in body.get_content().splitlines():
-                if line.startswith(">") or line.strip() == "--":
-                    break  # citerat eller signatur
-                body_lines.append(line.strip())
-    except Exception:  # noqa: BLE001
-        pass
-    text = "\n".join(body_lines).strip()
+    text = body_text(msg)
     m = QUESTION.match(subject)
     if m:
         question = (m.group(1).strip() + "\n" + text).strip() if text else m.group(1).strip()

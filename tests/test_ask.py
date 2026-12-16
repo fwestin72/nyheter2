@@ -205,3 +205,57 @@ def test_gamla_fragor_rensas(app, monkeypatch):
         conn.commit()
         db.cleanup(conn)
         assert conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 0
+
+
+def html_mail(subject, html_body, plain=None):
+    from email.message import EmailMessage
+    m = EmailMessage()
+    m["From"] = SUB
+    m["To"] = "nyheter@example.invalid"
+    m["Subject"] = subject
+    if plain is not None:
+        m.set_content(plain)
+        m.add_alternative(html_body, subtype="html")
+    else:
+        m.set_content(html_body, subtype="html")
+    return m
+
+
+def test_fraga_i_html_mejl_utan_textdel():
+    m = html_mail("Fråga", "<html><head><style>p{}</style></head><body><div>Vad h&auml;nde i Gaza?</div>"
+                           "<div><br></div><blockquote>gammalt svar</blockquote></body></html>")
+    assert ask.parse(m) == "Vad hände i Gaza?"
+
+
+def test_tom_textdel_men_html_med_fraga():
+    m = html_mail("fråga", "<p>Hur går det för Ukraina?</p>", plain="\n")
+    assert ask.parse(m) == "Hur går det för Ukraina?"
+
+
+@pytest.mark.parametrize("quote", [
+    "Den 16 dec. 2026 kl. 23:43 skrev Nyheter <nyheter@example.invalid>:",
+    "On Wed, Dec 16, 2026 at 11:43 PM Nyheter wrote:",
+    "-----Original Message-----",
+    "Från: Nyheter",
+    "-- ",
+])
+def test_citat_och_signatur_tas_bort(quote):
+    m = mail(SUB, "Re: fråga", f"Och vad hände sedan?\n\n{quote}\nGammal text")
+    assert ask.parse(m) == "Och vad hände sedan?"
+
+
+def test_trasig_teckenkodning():
+    import email
+    import email.policy
+    raw = (b"From: anna@example.invalid\r\nSubject: fraga\r\nContent-Type: text/plain; charset=okand-kodning\r\n"
+           b"Content-Transfer-Encoding: 8bit\r\n\r\nVad h\xe4nde?\r\n")
+    m = email.message_from_bytes(raw, policy=email.policy.default)
+    assert ask.parse(m).startswith("Vad h")
+
+
+def test_tom_fraga_loggar_mejlets_delar(box, answers):
+    add_subscriber()
+    box(html_mail("fråga", "<p></p>"))
+    with db.connect() as conn:
+        action = conn.execute("SELECT action FROM inbox_log ORDER BY id DESC LIMIT 1").fetchone()["action"]
+    assert action == "fråga (tom) [text/html]"
