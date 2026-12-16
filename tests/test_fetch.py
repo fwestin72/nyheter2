@@ -187,3 +187,25 @@ def test_natverksfel_ger_ingressen(app, monkeypatch):
     monkeypatch.setattr(fetch.httpx, "get", boom)
     saved_article()
     assert body_of()[0] == "Ingressen"
+
+
+GN = "https://news.google.com/rss/articles/CBMiabc"
+
+
+def test_google_news_ger_bara_rubrik(web):
+    web.routes[FEED] = (200, rss(item(1, title="Stor händelse i Washington - AP News",
+                                       link=GN, summary="Stor händelse i Washington AP News")))
+    fetch_all([("AP", "USA", FEED)])
+    a = articles()[0]
+    assert a["title"] == "Stor händelse i Washington"
+    assert a["summary"] == ""
+    assert fetch.title_only(a["url"]) and not fetch.title_only("https://example.invalid/a/1")
+
+
+def test_google_news_lankar_hamtas_inte(web, app):
+    with db.connect() as conn:
+        conn.execute("INSERT INTO articles(id, source, region, url, title, summary, published, fetched_at) "
+                     "VALUES (1,'AP','USA',?,'R','', '2026-01-01', '2026-01-01')", (GN,))
+        row = conn.execute("SELECT * FROM articles WHERE id=1").fetchone()
+        assert fetch.article_body(conn, row) == ""
+    assert web.requests == []

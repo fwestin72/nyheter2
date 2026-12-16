@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 16 december 2026 (version 24).
+Senast uppdaterad: 16 december 2026 (version 25).
 
 ---
 
@@ -272,7 +272,11 @@ Det här gick fel under utvecklingen. Läs avsnittet innan du ändrar i pipeline
    - Guardian svarar 403 på anrop från servrar.
    - Euronews svarade 406.
    - NHK:s engelska flöde gav 404 och det japanska 0 artiklar.
-   - AP och Reuters har inga öppna RSS-flöden.
+   - AP och Reuters har inga öppna RSS-flöden och blockerar hämtning (403 och 401). Sedan version 25 hämtas de via Google News-sökningar (`site:apnews.com`, `site:reuters.com`). De ger bara rubriker: ingressen är rubriken igen och länken går via Google till en samtyckessida.
+     - `fetch.title_only(url)` känner igen sådana länkar (`news.google.com`). För dem tas " - AP News" bort ur rubriken, ingressen töms och artikeltexten hämtas aldrig.
+     - I grupperingen märks de `[bara rubrik]`, och varje händelse måste ha minst en artikel med text. I skrivningen läggs de sist och har texten "(bara rubriken finns)".
+     - Består en händelse ändå bara av rubrik-artiklar hoppas den över, och körningens meddelande säger "N händelser hoppades över (bara rubriker)".
+     - Så bedöms om det räcker: titta efter några körningar på hur ofta AP och Reuters finns bland nyheternas källor och hur många händelser som hoppas över. Hoppas många över, eller kommer de nästan aldrig med, ger de för lite och kan tas bort ur `feeds.txt`.
    - Ersättare som fungerar: Sky News och Japan Times.
    - Testade i december 2026 utan att fungera: News24, Mail & Guardian, The East African, El Universal, SvD Näringsliv, Affärsvärlden, Yahoo Finance och Les Echos.
    - Testa nya flöden inifrån containern på NAS:en. Vissa sajter blockerar servrar men inte vanliga datorer.
@@ -316,6 +320,7 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | `test_inbox.py` | Prenumeration med dubbel bekräftelse, POP3-uppkopplingen och fel |
 | `test_mailer.py` | SMTP-uppkopplingen (starttls/ssl/none), ett mejl per mottagare, mejlrubriker |
 | `test_settings.py` | Sidan Inställningar: lagring, alla inställningar, inga hemligheter |
+| `test_title_only.py` | Källor med bara rubriker (AP och Reuters via Google News) i grupperingen och skrivandet |
 | `test_sections.py` | Sektionsval via mejl, tolkning av val, filtrering per mottagare, länkar i mejlet, välkomstmejlet, Status-sidan |
 | `test_web.py` | Webbsidorna och knapparna via FastAPI:s testklient (utan schemaläggaren), escaping |
 | `test_watchdog.py` | Vakten: utebliven körning, appen svarar inte, stoppad schemaläggare, mejl när allt fungerar igen, `/health` |
@@ -340,8 +345,11 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 
 ## 9. Idéer för framtiden
 
-- **Sökning** i tidigare nyheter.
-- **Fler källor:** AP och Reuters via deras API:er eller via Google News RSS per sajt.
+- **Sökning** i tidigare nyheter, på webbsidan eller som mejlkommando (`sök Ukraina`).
+- **Veckosammanfattning:** ett extra mejl på söndagar med veckans största händelser, byggt av de sparade nyheterna.
+- **Kostnadsöversikt:** kostnad per dag och månad på statussidan, med larm över en vald gräns.
+- **Statistik per källa:** vilka flöden som kommer med i utskicken och vilka som aldrig används.
+- **Backup av databasen** till vakten varje natt, så att de sparade nyheterna finns kvar om NAS:en går sönder.
 
 ---
 
@@ -373,3 +381,4 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | 22 | Utskickade nyheter sparas i ett år i stället för 30 dagar, inställbart med `KEEP_STORIES_DAYS` och `KEEP_ARTICLES_DAYS`. 16 december 2026 |
 | 23 | `KEEP_STORIES_DAYS` 0 eller -1 betyder att utskickade nyheter aldrig raderas. 16 december 2026 |
 | 24 | Ny sida Inställningar (`/installningar`) som listar alla inställningar och visar hur länge data sparas, med länk från startsidan och Status. 16 december 2026 |
+| 25 | AP och Reuters via Google News. De ger bara rubriker, som räknas som extra källor i grupperingen men aldrig ensamma blir en nyhet. 16 december 2026 |

@@ -8,7 +8,7 @@ import anthropic
 
 from . import config, db
 from . import mailer
-from .fetch import article_body, fetch_feeds
+from .fetch import article_body, fetch_feeds, title_only
 
 log = logging.getLogger("nyhetsapp.pipeline")
 _lock = threading.Lock()
@@ -26,6 +26,7 @@ Riktlinjer:
 - Hoppa över sport, nöje, väder och småhändelser om de inte är av mycket stor betydelse.
 - Viktiga svenska nyheter får tas med även om bara svenska källor rapporterar.
 - Varje händelse: 1–8 artikel-id, och bara artiklar som verkligen handlar om just den händelsen.
+- Artiklar märkta [bara rubrik] saknar text. Räkna dem som extra källor, men varje händelse måste också ha minst en artikel utan den märkningen.
 
 En händelse = en specifik sak som hänt (t.ex. "Regeringen presenterar ny migrationslag" eller "Jordbävning i Japan"), INTE ett helt ämnesområde eller land. Flera händelser kan ha samma sektion.
 
@@ -53,6 +54,7 @@ Krav:
 - Skriv flytande och utan upprepningar. Skriv INTE "Enligt X" i varje mening; källorna listas separat under nyheten.
 - Nämn en källa vid namn bara när det verkligen behövs: när källorna motsäger varandra, eller när en viktig eller osäker uppgift bara kommer från en källa. Högst en eller två gånger per text.
 - Hitta inte på något som inte står i artiklarna.
+- En artikel där det står "(bara rubriken finns)" får bara användas för det rubriken säger.
 {update}
 Svara ENDAST i exakt detta format, utan annan text:
 RUBRIK: <rubriken>
@@ -333,7 +335,8 @@ def run_once():
         client = _client()
         previous = _previous_stories(conn, run_id)
         listing = "\n".join(
-            f"{a['id']} | {a['source']} ({a['region']}) | {a['title']} — {(a['summary'] or '')[:200]}"
+            f"{a['id']} | {a['source']} ({a['region']}) | {a['title']} [bara rubrik]" if title_only(a["url"])
+            else f"{a['id']} | {a['source']} ({a['region']}) | {a['title']} — {(a['summary'] or '')[:200]}"
             for a in articles.values()
         )
         cluster_text = _ask(client, config.CLUSTER_MODEL, CLUSTER_SYSTEM, CLUSTER_PROMPT.format(n=config.MAX_STORIES, previous=_previous_block(previous), articles=listing), 16000, usage, think=True)
@@ -344,6 +347,7 @@ def run_once():
             raise RuntimeError(f"Kunde inte tolka grupperingen. Svar: {cluster_text[:300]}")
 
         rank = 0
+        headlines_only = 0
         first_error = None
         for c in clusters[: config.MAX_STORIES]:
             ids = [i for i in c.get("article_ids", []) if i in articles]
@@ -358,11 +362,16 @@ def run_once():
             for i in ids:
                 if i not in chosen_ids:
                     chosen_ids.append(i)
+            # Artiklar med bara rubrik sist, så att de med text kommer med
+            chosen_ids.sort(key=lambda i: title_only(articles[i]["url"]))
             chosen = [articles[i] for i in chosen_ids[: config.MAX_ARTICLES_PER_STORY]]
+            if all(title_only(a["url"]) for a in chosen):
+                headlines_only += 1  # skulle skrivas enbart utifrån rubriker
+                continue
 
             parts = []
             for n, a in enumerate(chosen, 1):
-                body = article_body(conn, a)
+                body = article_body(conn, a) or "(bara rubriken finns)"
                 parts.append(
                     f"--- Artikel {n}: {a['source']} ({a['region']})\nRubrik: {a['title']}\nText: {body}"
                 )
@@ -391,8 +400,10 @@ def run_once():
             conn.commit()
 
         if rank == 0:
-            raise RuntimeError(f"Inga nyheter kunde skrivas. Första felet: {first_error}")
+            raise RuntimeError(f"Inga nyheter kunde skrivas. Första felet: {first_error or 'bara rubriker'}")
         message = f"{rank} nyheter från {len(articles)} artiklar ({len(clusters)} händelser i grupperingen)"
+        if headlines_only:
+            message += f" · {headlines_only} händelser hoppades över (bara rubriker)"
         if len(articles) >= config.MAX_ARTICLES:
             message += f" · artikelgränsen ({config.MAX_ARTICLES}) nådd, äldre artiklar kom inte med"
         conn.execute(

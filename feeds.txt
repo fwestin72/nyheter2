@@ -28,7 +28,11 @@ BBC News UK | Storbritannien | https://feeds.bbci.co.uk/news/uk/rss.xml
 # The Guardian | Storbritannien | https://www.theguardian.com/world/rss
 Sky News | Storbritannien | https://feeds.skynews.com/feeds/rss/world.xml
 
-# USA (AP och Reuters har inga öppna RSS-flöden längre)
+# USA
+# AP och Reuters har inga öppna RSS-flöden och blockerar hämtning. Via Google News fås
+# bara rubrikerna, som hjälper grupperingen men aldrig ensamma blir en nyhet.
+AP | USA | https://news.google.com/rss/search?q=site:apnews.com+when:1d&hl=en-US&gl=US&ceid=US:en
+Reuters | USA | https://news.google.com/rss/search?q=site:reuters.com+when:1d&hl=en-US&gl=US&ceid=US:en
 NPR | USA | https://feeds.npr.org/1001/rss.xml
 New York Times | USA | https://rss.nytimes.com/services/xml/rss/nyt/World.xml
 New York Times US | USA | https://rss.nytimes.com/services/xml/rss/nyt/US.xml

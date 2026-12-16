@@ -3,6 +3,7 @@ import datetime as dt
 import html
 import logging
 import re
+from urllib.parse import urlparse
 
 import feedparser
 import httpx
@@ -20,6 +21,14 @@ HEADERS = {
     "Accept-Language": "sv,en;q=0.8",
 }
 MAX_ITEMS_PER_FEED = 30
+# Flöden som bara ger rubriker, t.ex. Google News för AP och Reuters. Länkarna går via
+# Google och leder till en samtyckessida, så artikeltexten går inte att hämta.
+TITLE_ONLY_HOSTS = ("news.google.com",)
+
+
+def title_only(url: str) -> bool:
+    """Sant om artikeln bara har en rubrik (ingen ingress och ingen hämtbar text)."""
+    return (urlparse(url or "").hostname or "") in TITLE_ONLY_HOSTS
 
 
 def _clean(text: str) -> str:
@@ -61,6 +70,10 @@ def fetch_feeds(conn, feeds, hours_back: int):
                         continue
                     published = (pub or dt.datetime.now(dt.timezone.utc)).isoformat(timespec="seconds")
                     summary = _clean(e.get("summary", ""))[:600]
+                    if title_only(link):
+                        # Google News: "Rubrik - AP News", och ingressen är bara rubriken igen
+                        title = re.sub(r"\s+-\s+[^-]{1,40}$", "", title)
+                        summary = ""
                     conn.execute(
                         "INSERT OR IGNORE INTO articles(source, region, url, title, summary, published, fetched_at) "
                         "VALUES (?,?,?,?,?,?,?)",
@@ -85,6 +98,8 @@ def article_body(conn, row) -> str:
     if row["body"]:
         return row["body"]
     body = ""
+    if title_only(row["url"]):
+        return ""
     try:
         r = httpx.get(row["url"], headers=HEADERS, timeout=20, follow_redirects=True)
         if r.status_code == 200:
