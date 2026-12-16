@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 16 december 2026 (version 31).
+Senast uppdaterad: 17 december 2026 (version 32).
 
 ---
 
@@ -197,7 +197,9 @@ Hälsokontrollen kan inte upptäcka att körningar helt uteblir, till exempel om
 
 ### ask.py
 Frågor via mejl, till exempel "fråga: vad har hänt med vapenvilan i Gaza?". Svaret bygger bara på de utskickade nyheterna (`stories`), som sparas `KEEP_STORIES_DAYS`.
-- `parse()` hittar frågan i ämnesraden eller i början av texten. Citerad text och signatur efter `--` tas inte med. Högst 500 tecken.
+- `parse()` hittar frågan i ämnesraden eller i början av texten. Kolon efter "fråga" är valfritt. Högst 500 tecken.
+- `body_text()` läser textdelen, eller HTML-delen som text om textdel saknas eller är tom. Många mobilappar och webbmejl skickar bara HTML, och då hittades ingen fråga i version 30–31. Texten klipps där citat eller signatur börjar: `>`, `-- `, "Den ... skrev:", "On ... wrote:", "-----Original Message-----", "Från:" och `<blockquote>` i HTML. En okänd teckenkodning läses som UTF-8.
+- En tom fråga loggas med mejlets delar, till exempel `fråga (tom) [text/html]`, för felsökning.
 - Bara prenumeranter och `MAIL_TO` får fråga. Andra avsändare ignoreras utan svar.
 - Gränser: en prenumerant får `ASK_PER_USER_DAY` frågor och alla prenumeranter tillsammans `ASK_MAX_PER_DAY` det senaste dygnet (rullande 24 timmar). `MAIL_TO` har ingen gräns och räknas inte mot den gemensamma. Den som når gränsen får ett svar om det, högst ett per dygn, så att ingen kan få appen att skicka många mejl. Frågor som misslyckas räknas inte.
 - Steg 1: `CLUSTER_MODEL` (Haiku) gör om frågan till högst 12 sökord, med namnformer, synonymer och ordstammar.
@@ -443,3 +445,4 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | 29 | Beräknat saldo på Claude-kontot: anges på Status, minskas med körningarnas kostnad, visar hur många dagar det räcker och larmar under `CREDIT_ALERT_USD`. 16 december 2026 |
 | 30 | Frågor via mejl ("fråga: ...") som Claude besvarar utifrån de utskickade nyheterna, med källor. 3 frågor per prenumerant och dygn, 20 totalt, ingen gräns för `MAIL_TO`. Brevlådan läses var 10:e minut. 16 december 2026 |
 | 31 | Svaret på en fråga innehåller bara svaret, utan hänvisningar och källista. 16 december 2026 |
+| 32 | Frågor i HTML-mejl utan textdel hittas, och citat från svarsmejl tas bort. 17 december 2026 |

@@ -250,7 +250,11 @@ def _handle(conn, msg):
         return _confirm(conn, sender, code.group(1))
     question = ask.parse(msg)
     if question is not None:
-        return ask.handle(conn, sender, question)
+        result = ask.handle(conn, sender, question)
+        if question == "":  # för felsökning: vilka delar hade mejlet?
+            parts = " ".join(p.get_content_type() for p in msg.walk() if not p.is_multipart())
+            result = (result[0], f"{result[1]} [{parts}]"[:200])
+        return result
     action, arg = _command(msg)
     if action == "sections":
         return _set_sections(conn, sender, arg)
