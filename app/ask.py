@@ -2,14 +2,13 @@
 
 1. Haiku (CLUSTER_MODEL) gör om frågan till sökord, med varianter och synonymer.
 2. De utskickade nyheterna (stories) söks igenom. De ASK_MAX_STORIES mest relevanta väljs, rubriken väger tyngst.
-3. Sonnet (WRITE_MODEL) skriver ett svar på svenska som bara bygger på de nyheterna, med hänvisningar [n].
-4. Svaret mejlas med en lista över nyheterna det bygger på.
+3. Sonnet (WRITE_MODEL) skriver ett svar på svenska som bara bygger på de nyheterna.
+4. Bara svaret mejlas, utan källor eller hänvisningar.
 
 Bara prenumeranter och MAIL_TO får fråga. Prenumeranter får ASK_PER_USER_DAY frågor per dygn och
 alla prenumeranter tillsammans ASK_MAX_PER_DAY. MAIL_TO har ingen gräns. Kostnaden sparas i questions.
 """
 import datetime as dt
-import json
 import logging
 import re
 from zoneinfo import ZoneInfo
@@ -47,7 +46,7 @@ ANSWER_PROMPT = """Besvara läsarens fråga utifrån nyheterna nedan. I dag är 
 Krav:
 - Svara direkt och sakligt, högst ca 200 ord. Det viktigaste först.
 - Ange datum när händelseförloppet spelar roll ("Den 3 november ...").
-- Hänvisa till nyheterna med nummer i hakparentes, till exempel [2] eller [4, 7].
+- Skriv svaret som en egen sammanhängande text. Hänvisa inte till nyheterna, källorna eller numren.
 - Står svaret inte i nyheterna: säg det kort och vad nyheterna faktiskt tar upp. Hitta aldrig på något.
 - Ren text utan rubriker, punktlistor eller fetstil.
 
@@ -55,7 +54,7 @@ Krav:
 {question}
 </fråga>
 
-Nyheter (nummer | datum | sektion | rubrik, sedan texten):
+Nyheter (datum | sektion | rubrik, sedan texten):
 {stories}"""
 
 
@@ -190,8 +189,8 @@ def handle(conn, sender, question):
             )
             return (sender, f"fråga (inga träffar, {cost.money(usage['cost'])})")
         listing = "\n\n".join(
-            f"[{n}] {_local_date(s['started_at'])} | {s['section']} | {s['headline']}\n{s['body']}"
-            for n, s in enumerate(stories, 1)
+            f"{_local_date(s['started_at'])} | {s['section']} | {s['headline']}\n{s['body']}"
+            for s in stories
         )
         answer = pipeline._ask(
             client, config.WRITE_MODEL, ANSWER_SYSTEM,
@@ -206,22 +205,13 @@ def handle(conn, sender, question):
         return (sender, f"fråga (fel: {ex})"[:200])
 
     _log(conn, sender, "ok", usage, unlimited)
-    cited = sorted({int(n) for group in re.findall(r"\[([\d,\s]+)\]", answer)
-                    for n in re.findall(r"\d+", group) if 1 <= int(n) <= len(stories)})
-    lines = []
-    for n in cited or range(1, min(len(stories), 5) + 1):
-        s = stories[n - 1]
-        sources = json.loads(s["sources"] or "[]")
-        link = f"\n    {sources[0]['url']}" if sources and sources[0].get("url") else ""
-        lines.append(f"[{n}] {_local_date(s['started_at'])} – {s['headline']}{link}")
     left = ""
     if not unlimited:
         remaining = max(config.ASK_PER_USER_DAY - _used(conn, sender), 0)
         left = f"\n\nDu kan ställa {remaining} frågor till det närmaste dygnet."
     mailer.send_simple(
         sender, _subject(question),
-        f"{answer}\n\nNyheterna svaret bygger på:\n" + "\n".join(lines)
-        + "\n\nSvaret är skrivet av Claude utifrån de utskickade nyheterna och kan innehålla fel." + left + "\n",
+        f"{answer}{left}\n",
     )
     return (sender, f"fråga besvarad ({len(stories)} nyheter, {cost.money(usage['cost'])})")
 

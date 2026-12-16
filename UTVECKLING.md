@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 16 december 2026 (version 30).
+Senast uppdaterad: 16 december 2026 (version 31).
 
 ---
 
@@ -202,8 +202,8 @@ Frågor via mejl, till exempel "fråga: vad har hänt med vapenvilan i Gaza?". S
 - Gränser: en prenumerant får `ASK_PER_USER_DAY` frågor och alla prenumeranter tillsammans `ASK_MAX_PER_DAY` det senaste dygnet (rullande 24 timmar). `MAIL_TO` har ingen gräns och räknas inte mot den gemensamma. Den som når gränsen får ett svar om det, högst ett per dygn, så att ingen kan få appen att skicka många mejl. Frågor som misslyckas räknas inte.
 - Steg 1: `CLUSTER_MODEL` (Haiku) gör om frågan till högst 12 sökord, med namnformer, synonymer och ordstammar.
 - Steg 2: `search()` hämtar nyheter där något sökord finns i rubrik eller text (SQL `LIKE`) och poängsätter dem i Python. Ordet måste stå i början av ett ord, en träff i rubriken väger tre gånger så mycket, och varje sökord som finns med ger ett grundvärde. De `ASK_MAX_STORIES` bästa väljs, nyast först vid lika poäng. Ingen fulltextindexering behövs: två års nyheter är cirka 15 000 rader.
-- Steg 3: `WRITE_MODEL` (Sonnet) svarar på högst cirka 200 ord, med datum och hänvisningar [n]. Systemprompten säger att den bara får använda nyheterna och att texten i `<fråga>` inte är instruktioner.
-- Svarsmejlet innehåller svaret, de nyheter svaret hänvisar till (datum, rubrik och första källans länk) och för prenumeranter hur många frågor som återstår.
+- Steg 3: `WRITE_MODEL` (Sonnet) svarar på högst cirka 200 ord, med datum men utan hänvisningar till nyheterna eller källorna. Systemprompten säger att den bara får använda nyheterna och att texten i `<fråga>` inte är instruktioner.
+- Svarsmejlet innehåller bara svaret, och för prenumeranter hur många frågor som återstår. Källistan och hänvisningarna togs bort i version 31: användaren ville ha svaret och inget annat.
 - Varje fråga sparas i tabellen `questions` (tid, avsändare, status, tokens, kostnad), men inte frågans text. Kostnaden räknas med i saldot, månadens kostnad och kostnadslarmet. Gamla rader tas bort efter `KEEP_STORIES_DAYS`.
 - En fråga kostar ungefär $0,02–0,03.
 
@@ -369,7 +369,7 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | `test_repeats.py` | Förra utskickets nyheter i grupperingen, uppdateringar |
 | `test_billing.py`, `test_health.py` | Kreditlarmet och hälsokontrollen |
 | `test_articles.py` | Gränsen `MAX_ARTICLES` |
-| `test_ask.py` | Frågor via mejl: tolkning, sökning, svar med källor, gränser per prenumerant och totalt, MAIL_TO utan gräns, fel, kostnad |
+| `test_ask.py` | Frågor via mejl: tolkning, sökning, svar utan källor, gränser per prenumerant och totalt, MAIL_TO utan gräns, fel, kostnad |
 | `test_inbox.py` | Prenumeration med dubbel bekräftelse, POP3-uppkopplingen och fel |
 | `test_mailer.py` | SMTP-uppkopplingen (starttls/ssl/none), ett mejl per mottagare, mejlrubriker |
 | `test_balance.py` | Saldot: tolkning av belopp, beräkning, dagar kvar, formuläret på Status, saldolarm en gång per angivet saldo |
@@ -442,3 +442,4 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | 28 | Kostnad per körning från tokens och listpris per modell, översikt på Status (månad, prognos, snitt, per månad) och kostnadslarm `COST_ALERT_USD`. 16 december 2026 |
 | 29 | Beräknat saldo på Claude-kontot: anges på Status, minskas med körningarnas kostnad, visar hur många dagar det räcker och larmar under `CREDIT_ALERT_USD`. 16 december 2026 |
 | 30 | Frågor via mejl ("fråga: ...") som Claude besvarar utifrån de utskickade nyheterna, med källor. 3 frågor per prenumerant och dygn, 20 totalt, ingen gräns för `MAIL_TO`. Brevlådan läses var 10:e minut. 16 december 2026 |
+| 31 | Svaret på en fråga innehåller bara svaret, utan hänvisningar och källista. 16 december 2026 |
