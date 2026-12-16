@@ -10,7 +10,7 @@ from app import ask, config, db
 
 ADMIN = "admin@example.invalid"  # MAIL_TO i testmiljön
 SUB = "anna@example.invalid"
-ANSWER = "Vapenvilan bröts den 10 december [1] och ett nytt avtal slöts [2]."
+ANSWER = "Vapenvilan bröts den 10 december och ett nytt avtal slöts en vecka senare."
 
 
 def add_subscriber(email=SUB):
@@ -84,9 +84,7 @@ def test_prenumerant_far_svar_med_kallor(box, answers):
     box(mail(SUB, "fråga: vad har hänt med vapenvilan i Gaza?"))
     to, subject, text = answers[-1]
     assert to == SUB and subject == "Svar: vad har hänt med vapenvilan i Gaza?"
-    assert text.startswith(ANSWER)
-    assert "Nyheterna svaret bygger på:" in text and "https://bbc.invalid/" in text
-    assert "Du kan ställa 2 frågor till" in text
+    assert text == ANSWER + "\n\nDu kan ställa 2 frågor till det närmaste dygnet.\n"  # bara svaret, inga källor
     q = questions()[0]
     assert q["status"] == "ok" and q["sender"] == SUB and q["cost_usd"] > 0 and not q["unlimited"]
 
@@ -97,7 +95,8 @@ def test_frageprompten_innehaller_nyheterna(box, answers, app):
     answers.api()
     box(mail(SUB, "fråga: Gaza?"))
     prompt = app.prompts[-1][1]
-    assert "<fråga>\nGaza?\n</fråga>" in prompt and "[1] " in prompt and "Vapenvila i Gaza bryts" in prompt
+    assert "<fråga>\nGaza?\n</fråga>" in prompt and "Vapenvila i Gaza bryts" in prompt
+    assert "Hänvisa inte till nyheterna" in prompt
 
 
 def test_inga_traffar(box, answers):
@@ -153,8 +152,7 @@ def test_mail_to_har_ingen_grans(box, answers, monkeypatch):
     for _ in range(3):
         answers.api()
         box(mail(ADMIN, "fråga: Gaza?"))
-    assert all(t.startswith(ANSWER) for _, _, t in answers)
-    assert "Du kan ställa" not in answers[-1][2]
+    assert all(t == ANSWER + "\n" for _, _, t in answers)  # MAIL_TO får bara svaret
     assert [q["unlimited"] for q in questions()] == [1, 1, 1]
     add_subscriber()
     answers.api()
@@ -172,14 +170,6 @@ def test_api_fel_raknas_inte(box, answers, app):
     assert questions()[0]["status"] == "fel"
     with db.connect() as conn:
         assert ask._used(conn, SUB) == 0
-
-
-def test_svar_utan_hanvisningar_listar_de_forsta(box, answers):
-    add_subscriber()
-    add_story("Vapenvila i Gaza bryts", "Text.")
-    answers.api(answer="Inget nämns om det.")
-    box(mail(SUB, "fråga: Gaza?"))
-    assert "[1] " in answers[-1][2]
 
 
 def test_fragornas_kostnad_dras_fran_saldot_och_syns_pa_status(box, answers, app):
