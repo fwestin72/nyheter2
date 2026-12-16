@@ -14,12 +14,12 @@ def jobs(monkeypatch, inbox_on):
     return {j.id: j for j in sched.get_jobs()}
 
 
-def test_brevladan_lases_varje_timme(monkeypatch):
+def test_brevladan_lases_var_tionde_minut(monkeypatch):
     j = jobs(monkeypatch, True)
     job = j["inbox"]
     assert job.func is inbox.check
     assert isinstance(job.trigger, IntervalTrigger)
-    assert job.trigger.interval == dt.timedelta(minutes=60)
+    assert job.trigger.interval == dt.timedelta(minutes=10)
     assert not [i for i in j if i.startswith("inbox-")]  # inga kontroller knutna till utskicken längre
 
 

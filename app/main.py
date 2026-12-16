@@ -275,7 +275,7 @@ def set_balance(amount: str = Form(...)):
     return RedirectResponse("/status", status_code=303)
 
 
-def _cost_section(runs, now=None):
+def _cost_section(runs, now=None, questions=()):
     """Kostnad: denna månad med prognos, snitt per körning och en tabell per månad (senaste 12)."""
     now = now or dt.datetime.now(TZ)
     months = {}
@@ -292,6 +292,11 @@ def _cost_section(runs, now=None):
             m["cost"] += r["cost_usd"]
             if (now - t).days < 30:
                 recent.append(r["cost_usd"])
+    for q in questions:
+        t = _local(q["at"])
+        m = months.setdefault((t.year, t.month), {"runs": 0, "in": 0, "out": 0, "cost": 0.0, "unknown": 0})
+        m["cost"] += q["cost_usd"]
+        m["questions"] = m.get("questions", 0) + 1
     this = months.get((now.year, now.month))
     prev_key = (now.year - 1, 12) if now.month == 1 else (now.year, now.month - 1)
     prev = months.get(prev_key)
@@ -320,11 +325,11 @@ def _cost_section(runs, now=None):
         f"<p class='meta'>Kostnadslarm: {html.escape(alert)} (<code>COST_ALERT_USD</code>). Räknat från tokens och "
         "listpris per modell (se Inställningar). Körningar före version 28 saknar kostnad.</p>",
         "<details><summary class='meta'>Per månad</summary><table><tr><th>Månad</th><th>Körningar</th>"
-        "<th>Tokens in/ut</th><th>Kostnad</th></tr>",
+        "<th>Tokens in/ut</th><th>Frågor</th><th>Kostnad</th></tr>",
     ]
     for (y, mo), m in sorted(months.items(), reverse=True)[:12]:
         out.append(f"<tr><td>{y}-{mo:02d}</td><td>{m['runs']}</td><td>{m['in']:,} / {m['out']:,}".replace(",", " ")
-                   + f"</td><td>{total(m)}</td></tr>")
+                   + f"</td><td>{m.get('questions', 0)}</td><td>{total(m)}</td></tr>")
     out.append("</table></details>")
     return out
 
@@ -337,6 +342,7 @@ def status():
         all_runs = conn.execute(
             "SELECT started_at, input_tokens, output_tokens, cost_usd FROM runs WHERE started_at IS NOT NULL"
         ).fetchall()
+        questions = conn.execute("SELECT at, cost_usd FROM questions WHERE cost_usd IS NOT NULL").fetchall()
         credit = cost.balance(conn)
         daily = cost.per_day(conn)
 
@@ -348,7 +354,7 @@ def status():
         "<form method='post' action='/mail-test' style='display:inline'><button class='btn'>Skicka testmejl</button></form></p>",
     ]
     out += _balance_section(credit, daily)
-    out += _cost_section(all_runs)
+    out += _cost_section(all_runs, questions=questions)
     out.append("<h2>Körningar</h2><table><tr><th>Start</th><th>Status</th><th>Info</th><th>Tokens in/ut</th><th>Kostnad</th></tr>")
     for r in runs:
         cls = "ok" if r["status"] == "ok" else ("err" if r["status"] == "error" else "")
@@ -469,10 +475,13 @@ def _settings():
             ("APP_URL", e(config.APP_URL or "–"), "Länk till appen i mejlen."),
         ]),
         ("Prenumeration", [
-            ("POP3_HOST", e(config.POP3_HOST or "– (prenumeration avstängd)"), "Brevlådan som läses för subscribe, unsubscribe och sektionsval."),
+            ("POP3_HOST", e(config.POP3_HOST or "– (prenumeration avstängd)"), "Brevlådan som läses för subscribe, unsubscribe, sektionsval och frågor."),
             ("POP3_PORT / POP3_SECURITY", e(f"{config.POP3_PORT} / {config.POP3_SECURITY}"), ""),
             ("POP3_CHECK_MINUTES", f"{config.POP3_CHECK_MINUTES} minuter", "Så ofta brevlådan läses."),
             ("MAX_SUBSCRIBERS", str(config.MAX_SUBSCRIBERS), "Högst så många prenumeranter."),
+            ("ASK_PER_USER_DAY", str(config.ASK_PER_USER_DAY), "Frågor per prenumerant och dygn (\"fråga: ...\"). MAIL_TO har ingen gräns."),
+            ("ASK_MAX_PER_DAY", str(config.ASK_MAX_PER_DAY), "Frågor per dygn från alla prenumeranter tillsammans."),
+            ("ASK_MAX_STORIES", str(config.ASK_MAX_STORIES), "Så många nyheter får Claude läsa för att besvara en fråga."),
             ("CONFIRM_DAYS", e(_days(config.CONFIRM_DAYS)), "Så länge en bekräftelsekod gäller."),
             ("MAX_PENDING", str(config.MAX_PENDING), "Högst så många obekräftade prenumerationer samtidigt."),
         ]),

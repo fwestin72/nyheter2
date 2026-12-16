@@ -43,12 +43,13 @@ Om ett utskick misslyckas visas det i Info-kolumnen för körningen, men nyheter
 
 ## Prenumeration via mejl
 
-Fyll i `POP3_HOST` i `.env` (normalt samma server som `SMTP_HOST`). Appen läser då brevlådan för avsändaradressen en gång i timmen (`POP3_CHECK_MINUTES`):
+Fyll i `POP3_HOST` i `.env` (normalt samma server som `SMTP_HOST`). Appen läser då brevlådan för avsändaradressen var 10:e minut (`POP3_CHECK_MINUTES`):
 
 - Den som mejlar **subscribe** (eller "prenumerera") får ett bekräftelsemejl.
 - Först när mottagaren svarar på bekräftelsemejlet läggs adressen till och ett välkomstmejl skickas. Ingen kan alltså anmäla någon annans adress. Den som inte svarar får inga fler mejl, och förfrågan tas bort efter 7 dagar.
 - Den som mejlar **unsubscribe** (eller "avsluta") tas bort och får en bekräftelse.
 - En prenumerant kan välja sektioner genom att mejla till exempel **sektioner sverige ekonomi**, och **sektioner alla** för att få allt igen. Sektionerna är Sverige, Europa, Världen och Ekonomi. Valet bekräftas med ett mejl. Välkomstmejlet förklarar hur det går till, och längst ner i varje nyhetsmejl finns länkar som skapar mejlet åt en.
+- Prenumeranter och `MAIL_TO` kan ställa frågor: **fråga: vad har hänt med vapenvilan i Gaza?** i ämnesraden. Claude svarar utifrån de nyheter som har skickats ut, med datum och en lista över nyheterna svaret bygger på. En prenumerant får ställa 3 frågor per dygn (`ASK_PER_USER_DAY`) och alla tillsammans 20 (`ASK_MAX_PER_DAY`). `MAIL_TO` har ingen gräns. En fråga kostar ungefär 2–3 cent.
 - Den som valt sektioner får bara nyheter ur dem. Finns det inga nyheter i de valda sektionerna skickas inget mejl den gången.
 - Ordet räcker i ämnesraden eller på första raden i mejlet. Autosvar, studsar och annat ignoreras.
 - Alla lästa mejl raderas från brevlådan.

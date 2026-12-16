@@ -161,6 +161,7 @@ def _cost_alert(conn, run_id):
         return None
     since = month_start_utc()
     total = conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM runs WHERE started_at >= ?", (since,)).fetchone()[0]
+    total += conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM questions WHERE at >= ?", (since,)).fetchone()[0]
     if total < config.COST_ALERT_USD:
         return None
     if conn.execute("SELECT 1 FROM runs WHERE started_at >= ? AND cost_alert=1", (since,)).fetchone():
