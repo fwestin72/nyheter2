@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 13 december 2026 (version 20).
+Senast uppdaterad: 16 december 2026 (version 22).
 
 ---
 
@@ -106,7 +106,7 @@ Alla tider sparas som ISO 8601 i UTC (`...+00:00`) och konverteras till svensk t
 
 `init()` skapar tabellerna och lägger till kolumnen `runs.debug` om den saknas, eftersom den kom till i efterhand. Använd samma mönster (`PRAGMA table_info` följt av `ALTER TABLE`) vid framtida schemaändringar.
 
-`cleanup()` tar bort artiklar äldre än 7 dagar och körningar äldre än 30 dagar.
+`cleanup()` tar bort hämtade artiklar äldre än `KEEP_ARTICLES_DAYS` (7) och körningar med sina nyheter äldre än `KEEP_STORIES_DAYS` (365). Ett år med nyheter tar bara några megabyte.
 
 ### fetch.py
 - Hämtar med `httpx` och en webbläsarlik User-Agent. Vissa sajter blockerar annars, och Euronews krävde `Accept: */*`.
@@ -245,6 +245,8 @@ HTML byggs med f-strängar och `html.escape()`, utan mallmotor. Sidan har stöd 
 | `POP3_CHECK_MINUTES` | `60` | Hur ofta brevlådan läses, i minuter. Ersätter `POP3_MINUTES_BEFORE` från version 9–16. |
 | `MAX_SUBSCRIBERS` | `50` | |
 | `CONFIRM_DAYS` | `7` | Hur länge en bekräftelsekod gäller. |
+| `KEEP_STORIES_DAYS` | `365` | Så många dagar sparas körningar och utskickade nyheter (före version 22: 30). |
+| `KEEP_ARTICLES_DAYS` | `7` | Så många dagar sparas hämtade RSS-artiklar. Måste vara minst `HOURS_BACK`. |
 | `MAX_PENDING` | `20` | Högst så många obekräftade prenumerationer samtidigt. |
 
 Ändringar i `.env` kräver `docker compose up -d --force-recreate`.
@@ -366,3 +368,4 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | 19 | 69 nya tester (totalt 113, täckning 94 %), bland annat för hämtningen, webbsidan och SMTP/POP3. Rättat: citattecken blev kvar i rubriken när Claude skrev den med fetstil. 13 december 2026 |
 | 20 | Vakt på en annan NAS (`app/watchdog.py`, `docker-compose.watchdog.yml`) som larmar när appen inte svarar, en körning uteblir eller schemaläggaren har stannat. Ny sida `/health`. 13 december 2026 |
 | 21 | Sektioner per prenumerant: välj med mejlet "sektioner sverige ekonomi" eller via länkarna i nyhetsmejlet, beskrivet i välkomstmejlet. Utskicket filtreras per mottagare. Valen syns på Status-sidan. 14 december 2026 |
+| 22 | Utskickade nyheter sparas i ett år i stället för 30 dagar, inställbart med `KEEP_STORIES_DAYS` och `KEEP_ARTICLES_DAYS`. 16 december 2026 |
