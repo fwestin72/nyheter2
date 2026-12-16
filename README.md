@@ -21,6 +21,7 @@ Appen hämtar RSS-flöden från drygt 30 redaktioner flera gånger per dag. Arti
 ## Användning
 
 - **Startsidan** visar den senaste sammanfattningen. Tidigare sammanfattningar väljer du i rullistan, som visar de 30 senaste. Alla utskickade nyheter sparas i ett år (`KEEP_STORIES_DAYS`, sätt 0 eller -1 för att aldrig radera dem).
+- **Inställningar** visar alla inställningar från `.env` med förklaringar, hur länge nyheterna sparas och hur stor databasen är. Lösenord och API-nyckel visas bara som "satt" eller "saknas".
 - **Status** visar körningar, tokenförbrukning för månaden och vilka flöden som fungerar.
 - **Ändra källor**: redigera `feeds.txt` och kör sedan `docker compose restart`.
 - **Ändra tider, modell eller antal nyheter**: redigera `.env` och kör sedan `docker compose up -d --force-recreate`.
