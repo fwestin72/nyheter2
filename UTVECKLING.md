@@ -415,7 +415,6 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 
 - **Veckosammanfattning:** ett extra mejl på söndagar med veckans största händelser, byggt av de sparade nyheterna.
 - **Central kostnadshantering:** om fler appar i hemnätverket börjar använda samma Claude-konto stämmer inte saldot på Status längre, eftersom det bara räknar den här appen. Då kan varje app skicka sin kostnad per körning till en gemensam tjänst (på en server eller Pi i nätverket) som håller saldot och larmar. Inte aktuellt så länge bara nyhetsappen använder kontot.
-- **Utvärdera källorna en gång i kvartalet** på sidan Källor (90 dagar). Källor som nästan aldrig kommer med kan tas bort, till exempel Agência Brasil, Premium Times, Africanews, Daily Maverick, MercoPress och NRK (högst 3 av 395 nyheter i december 2026). Väg det mot bevakningen av Afrika och Latinamerika, och se om AP och Reuters tar över. Första utvärderingen: mars 2027.
 
 ---
 
