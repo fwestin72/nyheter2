@@ -248,6 +248,11 @@ def _handle(conn, msg):
     code = CODE.search(str(msg.get("Subject", "")))
     if code:
         return _confirm(conn, sender, code.group(1))
+    parent = ask.find_parent(conn, msg, sender)
+    if parent is not None:
+        question = ask.follow_up(msg)
+        if question is not None:
+            return ask.handle(conn, sender, question, parent=parent, reply_to=str(msg.get("Message-ID", "")) or None)
     question = ask.parse(msg)
     if question is not None:
         result = ask.handle(conn, sender, question)

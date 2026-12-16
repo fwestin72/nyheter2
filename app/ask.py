@@ -8,6 +8,10 @@
 3. Sonnet (WRITE_MODEL) skriver ett svar på svenska som bara bygger på det materialet.
 4. Bara svaret mejlas, utan källor eller hänvisningar.
 
+Följdfrågor: den som svarar på ett svarsmejl ställer en följdfråga. Svaret känns igen på In-Reply-To/References
+(eller ämnesraden "Svar: ..."), och de senaste frågorna och svaren i samma tråd skickas med till Claude.
+Fråga och svar sparas därför i ASK_CONTEXT_DAYS dagar, sedan raderas texten (db.cleanup).
+
 Bara prenumeranter och MAIL_TO får fråga. Prenumeranter får ASK_PER_USER_DAY frågor per dygn och
 alla prenumeranter tillsammans ASK_MAX_PER_DAY. MAIL_TO har ingen gräns. Kostnaden sparas i questions.
 """
@@ -35,7 +39,8 @@ TERMS_PROMPT = """Ge sökord som hittar nyhetstexter som kan besvara frågan ned
   svenska och vanliga engelska namnformer, och synonymer (till exempel vapenvila, eldupphör).
 - Skriv gärna ordstammar som fångar böjningar, till exempel "ukrain" för Ukraina och ukrainsk.
 - Ta inte med frågeord, tidsord eller ord som "nyheter" och "hänt".
-
+- Är det en följdfråga: välj sökord utifrån vad samtalet handlar om, inte bara den nya frågans ord.
+{context}
 Frågan:
 <fråga>
 {question}
@@ -56,7 +61,7 @@ Krav:
 - Ren text utan rubriker, punktlistor eller fetstil.
 - De utskickade nyheterna är sammanfattningar som läsaren har fått. Utdragen och de andra artiklarna är
   råmaterial från nyhetsflödena, på olika språk; använd dem för detaljer och för sådant som inte kom med.
-
+{context}
 <fråga>
 {question}
 </fråga>
@@ -130,7 +135,8 @@ def help_text():
     return (
         f"Du kan också ställa frågor om nyheterna. Mejla till {own} med ämnesraden \"fråga:\" följt av "
         "frågan, till exempel \"fråga: vad har hänt med vapenvilan i Gaza?\". Claude svarar utifrån de "
-        f"nyheter som har skickats ut. Du kan ställa {config.ASK_PER_USER_DAY} frågor per dygn."
+        f"nyheter som har skickats ut. Svara på ett svar för att ställa en följdfråga. "
+        f"Du kan ställa {config.ASK_PER_USER_DAY} frågor per dygn."
     )
 
 
@@ -251,18 +257,75 @@ def _local_date(iso):
     return dt.datetime.fromisoformat(iso).astimezone(ZoneInfo(config.TZ)).date().isoformat()
 
 
-def _log(conn, sender, status, usage, unlimited):
-    conn.execute(
-        "INSERT INTO questions(at, sender, status, unlimited, input_tokens, output_tokens, cost_usd) "
-        "VALUES (?,?,?,?,?,?,?)",
+def _log(conn, sender, status, usage, unlimited, **text):
+    cur = conn.execute(
+        "INSERT INTO questions(at, sender, status, unlimited, input_tokens, output_tokens, cost_usd, "
+        "question, answer, message_id, parent_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (db.now_utc(), sender, status, int(unlimited), usage["in"], usage["out"],
-         None if usage["unknown"] else round(usage["cost"], 6)),
+         None if usage["unknown"] else round(usage["cost"], 6),
+         text.get("question"), text.get("answer"), text.get("message_id"), text.get("parent_id")),
     )
     conn.commit()
+    return cur.lastrowid
 
 
-def handle(conn, sender, question):
-    """Hanterar en fråga. Returnerar (avsändare, text till inbox_log)."""
+MESSAGE_ID = re.compile(r"<[^<>\s]+>")
+BARE_COMMAND = re.compile(r"^\W*(unsubscribe|avsluta|avprenumerera|stopp?|subscribe|prenumerera|sektioner?\b.*)\W*$",
+                          re.IGNORECASE | re.DOTALL)
+
+
+def find_parent(conn, msg, sender):
+    """Den besvarade fråga som mejlet är ett svar på, eller None.
+
+    Känns igen på In-Reply-To/References, annars på ämnesraden "Re: Svar: ..." (då avsändarens senaste svar).
+    Bara svar till samma avsändare som fortfarande har kvar texten (ASK_CONTEXT_DAYS).
+    """
+    ids = MESSAGE_ID.findall(f"{msg.get('In-Reply-To', '')} {msg.get('References', '')}")
+    cut = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=config.ASK_CONTEXT_DAYS)).isoformat(timespec="seconds")
+    base = "SELECT * FROM questions WHERE sender=? AND status='ok' AND answer IS NOT NULL AND at >= ?"
+    if ids:
+        row = conn.execute(f"{base} AND message_id IN ({','.join('?' * len(ids))}) ORDER BY id DESC LIMIT 1",
+                           (sender, cut, *ids)).fetchone()
+        if row:
+            return row
+    if REPLY_PREFIX.match(str(msg.get("Subject", ""))) and \
+            REPLY_PREFIX.sub("", str(msg.get("Subject", ""))).strip().lower().startswith("svar:"):
+        return conn.execute(f"{base} ORDER BY id DESC LIMIT 1", (sender, cut)).fetchone()
+    return None
+
+
+def follow_up(msg):
+    """Följdfrågan i ett svar på ett svarsmejl: "fråga: ..." om det finns, annars den egna texten.
+    None om texten bara är ett kommando (till exempel unsubscribe), så att det hanteras som vanligt."""
+    question = parse(msg)
+    if question is not None:
+        return question
+    text = body_text(msg)
+    if BARE_COMMAND.match(text):
+        return None
+    return text[:MAX_QUESTION]
+
+
+def history(conn, parent, turns=3):
+    """De senaste frågorna och svaren i tråden, äldst först."""
+    out, row = [], parent
+    while row is not None and len(out) < turns:
+        if row["question"] and row["answer"]:
+            out.append((row["question"], row["answer"]))
+        row = conn.execute("SELECT * FROM questions WHERE id=?", (row["parent_id"],)).fetchone() if row["parent_id"] else None
+    return list(reversed(out))
+
+
+def _context(turns, answer_chars=1500):
+    if not turns:
+        return ""
+    lines = "\n\n".join(f"Fråga: {q}\nSvar: {a[:answer_chars]}" for q, a in turns)
+    return f"\nDet här är en följdfråga. Tidigare i samtalet (läsarens frågor och svaren):\n{lines}\n"
+
+
+def handle(conn, sender, question, parent=None, reply_to=None):
+    """Hanterar en fråga. parent är frågan som en följdfråga bygger på, reply_to mejlets Message-ID.
+    Returnerar (avsändare, text till inbox_log)."""
     from . import pipeline  # här för att undvika cirkulär import
 
     unlimited = sender in mailer.fixed_recipients()
@@ -290,8 +353,10 @@ def handle(conn, sender, question):
 
     try:
         client = pipeline._client()
+        turns = history(conn, parent) if parent else []
+        context = _context(turns)
         terms = pipeline._ask(client, config.CLUSTER_MODEL, TERMS_SYSTEM,
-                              TERMS_PROMPT.format(question=question), 1000, usage).split()
+                              TERMS_PROMPT.format(question=question, context=context), 1000, usage).split()
         stories = search(conn, terms, config.ASK_MAX_STORIES)
         used = [i for s in stories for i in json.loads(s["article_ids"] or "[]")]
         articles = search_articles(conn, terms, config.ASK_MAX_ARTICLES, exclude=used)
@@ -306,7 +371,7 @@ def handle(conn, sender, question):
             return (sender, f"fråga (inga träffar, {cost.money(usage['cost'])})")
         answer = pipeline._ask(
             client, config.WRITE_MODEL, ANSWER_SYSTEM,
-            ANSWER_PROMPT.format(today=dt.date.today().isoformat(), question=question,
+            ANSWER_PROMPT.format(today=dt.date.today().isoformat(), question=question, context=context,
                                  material=material(conn, stories, articles)), 3000, usage,
         ).strip()
     except Exception as ex:  # noqa: BLE001
@@ -317,16 +382,19 @@ def handle(conn, sender, question):
                            "Frågan räknas inte mot din gräns.\n")
         return (sender, f"fråga (fel: {ex})"[:200])
 
-    _log(conn, sender, "ok", usage, unlimited)
+    qid = _log(conn, sender, "ok", usage, unlimited, question=question, answer=answer,
+               parent_id=parent["id"] if parent else None)
     left = ""
     if not unlimited:
         remaining = max(config.ASK_PER_USER_DAY - _used(conn, sender), 0)
         left = f"\n\nDu kan ställa {remaining} frågor till det närmaste dygnet."
-    mailer.send_simple(
-        sender, _subject(question),
-        f"{answer}{left}\n",
-    )
-    return (sender, f"fråga besvarad ({len(stories)} nyheter, {len(articles)} artiklar, {cost.money(usage['cost'])})")
+    subject = _subject(turns[0][0] if turns else question)
+    message_id = mailer.send_simple(sender, f"Re: {subject}" if parent else subject, f"{answer}{left}\n",
+                                    in_reply_to=reply_to)
+    conn.execute("UPDATE questions SET message_id=? WHERE id=?", (message_id, qid))
+    conn.commit()
+    kind = "följdfråga" if parent else "fråga"
+    return (sender, f"{kind} besvarad ({len(stories)} nyheter, {len(articles)} artiklar, {cost.money(usage['cost'])})")
 
 
 def _subject(question):

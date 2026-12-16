@@ -35,6 +35,7 @@ class Sent(list):
     def __init__(self, app):
         super().__init__()
         self.app = app
+        self.replies = []
 
     def api(self, terms="gaza vapenvila eldupphör", answer=ANSWER):
         replies = iter([terms, answer])
@@ -44,7 +45,11 @@ class Sent(list):
 @pytest.fixture
 def answers(app, monkeypatch):
     sent = Sent(app)
-    monkeypatch.setattr(ask.mailer, "send_simple", lambda to, subject, text: sent.append((to, subject, text)))
+    def send(to, subject, text, in_reply_to=None):
+        sent.append((to, subject, text))
+        sent.replies.append(in_reply_to)
+        return f"<svar{len(sent)}@example.invalid>"
+    monkeypatch.setattr(ask.mailer, "send_simple", send)
     monkeypatch.setattr(config, "CLUSTER_MODEL", "claude-haiku-5-5")
     monkeypatch.setattr(config, "WRITE_MODEL", "claude-sonnet-5-5")
     return sent
@@ -335,3 +340,112 @@ def test_korningen_sparar_artiklarnas_id(app):
     with db.connect() as conn:
         ids = [json.loads(r["article_ids"]) for r in conn.execute("SELECT article_ids FROM stories ORDER BY rank")]
     assert ids == [[1, 2], [3, 4], [5, 6]]
+
+
+def reply(subject, body, in_reply_to=None, sender=SUB):
+    m = mail(sender, subject, body)
+    if in_reply_to:
+        m["In-Reply-To"] = in_reply_to
+        m["References"] = f"<annat@x.invalid> {in_reply_to}"
+    m["Message-ID"] = "<fran-anna@example.invalid>"
+    return m
+
+
+def test_foljdfraga_far_samtalet_med(box, answers, app):
+    add_subscriber()
+    add_story("Vapenvila i Gaza bryts", "Striderna har börjat igen.")
+    answers.api()
+    box(mail(SUB, "fråga: vad har hänt med vapenvilan i Gaza?"))
+    first_id = "<svar1@example.invalid>"
+    answers.api(answer="Sedan dess har samtal förts i Kairo.")
+    box(reply("Re: Svar: vad har hänt med vapenvilan i Gaza?",
+              "Och vad hände sedan?\n\nDen tors 17 dec. 2026 skrev Nyheter <n@x>:\n> gammalt svar", first_id))
+    to, subject, text = answers[-1]
+    assert subject == "Re: Svar: vad har hänt med vapenvilan i Gaza?" and text.startswith("Sedan dess")
+    assert answers.replies[-1] == "<fran-anna@example.invalid>"  # samma tråd i mejlprogrammet
+    terms_prompt, answer_prompt = app.prompts[-2][1], app.prompts[-1][1]
+    for prompt in (terms_prompt, answer_prompt):
+        assert "Det här är en följdfråga" in prompt
+        assert "Fråga: vad har hänt med vapenvilan i Gaza?\nSvar: " + ANSWER in prompt
+    assert "<fråga>\nOch vad hände sedan?\n</fråga>" in answer_prompt
+    q = questions()
+    assert q[1]["parent_id"] == q[0]["id"] and q[1]["message_id"] == "<svar2@example.invalid>"
+    with db.connect() as conn:
+        last = conn.execute("SELECT action FROM inbox_log ORDER BY id DESC LIMIT 1").fetchone()["action"]
+    assert last.startswith("följdfråga besvarad")
+
+
+def test_tredje_frågan_far_hela_traden(box, answers, app):
+    add_subscriber()
+    add_story("Vapenvila i Gaza bryts", "Text.")
+    answers.api(answer="Svar ett.")
+    box(mail(SUB, "fråga: Gaza?"))
+    answers.api(answer="Svar två.")
+    box(reply("Re: Svar: Gaza?", "Och sedan?", "<svar1@example.invalid>"))
+    answers.api(answer="Svar tre.")
+    box(reply("Re: Svar: Gaza?", "Och nu?", "<svar2@example.invalid>"))
+    prompt = app.prompts[-1][1]
+    assert prompt.index("Fråga: Gaza?\nSvar: Svar ett.") < prompt.index("Fråga: Och sedan?\nSvar: Svar två.")
+
+
+def test_svar_kanns_igen_pa_amnesraden(box, answers, app):
+    add_subscriber()
+    add_story("Vapenvila i Gaza bryts", "Text.")
+    answers.api()
+    box(mail(SUB, "fråga: Gaza?"))
+    answers.api(answer="Mer.")
+    box(reply("Sv: Svar: Gaza?", "Och sedan?"))  # inga svarshuvuden
+    assert questions()[-1]["parent_id"] == questions()[0]["id"]
+
+
+def test_inte_foljdfraga(box, answers, app):
+    add_subscriber()
+    add_story("Vapenvila i Gaza bryts", "Text.")
+    answers.api()
+    box(mail(SUB, "fråga: Gaza?"))
+    # okänt Message-ID och ingen "Svar:"-rubrik: vanligt mejl, inget kommando, ignoreras
+    box(reply("Hej", "Och sedan?", "<okant@x.invalid>"))
+    assert len(questions()) == 1
+    # någon annans svar räknas inte
+    add_subscriber("bo@example.invalid")
+    box(reply("Re: Svar: Gaza?", "Och sedan?", "<svar1@example.invalid>", sender="bo@example.invalid"))
+    assert len(questions()) == 1
+
+
+def test_unsubscribe_som_svar_pa_ett_svar(box, answers):
+    from test_inbox import subscribers
+    add_subscriber()
+    add_story("Vapenvila i Gaza bryts", "Text.")
+    answers.api()
+    box(mail(SUB, "fråga: Gaza?"))
+    box(reply("Re: Svar: Gaza?", "unsubscribe", "<svar1@example.invalid>"))
+    assert subscribers() == [] and len(questions()) == 1
+
+
+def test_fragetexten_raderas_efter_en_vecka(app, monkeypatch):
+    monkeypatch.setattr(config, "ASK_CONTEXT_DAYS", 7)
+    with db.connect() as conn:
+        old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8)).isoformat(timespec="seconds")
+        conn.execute("INSERT INTO questions(at, sender, status, question, answer) VALUES (?, 'a', 'ok', 'F', 'S')", (old,))
+        conn.execute("INSERT INTO questions(at, sender, status, question, answer) VALUES (?, 'a', 'ok', 'F', 'S')",
+                     (db.now_utc(),))
+        conn.commit()
+        db.cleanup(conn)
+        rows = conn.execute("SELECT question, answer FROM questions ORDER BY id").fetchall()
+    assert [tuple(r) for r in rows] == [(None, None), ("F", "S")]
+
+
+def test_svar_skickas_i_samma_trad(monkeypatch):
+    from app import mailer
+    sent = []
+
+    class S:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def send_message(self, msg): sent.append(msg)
+    monkeypatch.setattr(mailer, "_smtp", lambda: S())
+    mid = mailer.send_simple("a@x.invalid", "Ämne", "Text", in_reply_to="<fraga@x.invalid>")
+    assert sent[0]["In-Reply-To"] == "<fraga@x.invalid>" and sent[0]["References"] == "<fraga@x.invalid>"
+    assert mid == sent[0]["Message-ID"]
+    mailer.send_simple("a@x.invalid", "Ämne", "Text")
+    assert sent[1]["In-Reply-To"] is None

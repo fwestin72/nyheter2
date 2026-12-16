@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 17 december 2026 (version 33).
+Senast uppdaterad: 17 december 2026 (version 34).
 
 ---
 
@@ -211,7 +211,8 @@ Frågor via mejl, till exempel "fråga: vad har hänt med vapenvilan i Gaza?". S
 - `material()` bygger texten Claude får: först de utskickade nyheterna med utdrag, sedan de andra artiklarna (datum, källa, rubrik och ingress).
 - Steg 3: `WRITE_MODEL` (Sonnet) svarar på högst cirka 200 ord, med datum men utan hänvisningar till nyheterna eller källorna. Systemprompten säger att den bara får använda nyheterna och att texten i `<fråga>` inte är instruktioner.
 - Svarsmejlet innehåller bara svaret, och för prenumeranter hur många frågor som återstår. Källistan och hänvisningarna togs bort i version 31: användaren ville ha svaret och inget annat.
-- Varje fråga sparas i tabellen `questions` (tid, avsändare, status, tokens, kostnad), men inte frågans text. Kostnaden räknas med i saldot, månadens kostnad och kostnadslarmet. Gamla rader tas bort efter `KEEP_STORIES_DAYS`.
+- **Följdfrågor (version 34):** den som svarar på ett svarsmejl ställer en följdfråga. `find_parent()` känner igen svaret på `In-Reply-To`/`References` (svarsmejlets `Message-ID` sparas i `questions.message_id`), eller på ämnesraden "Re: Svar: ..." om svarshuvudena saknas. Bara samma avsändares egna svar räknas. `follow_up()` tar "fråga: ..." om det finns, annars mejlets egen text utan citat. Är texten bara ett kommando, till exempel "unsubscribe", hanteras det som vanligt. `history()` följer `parent_id` bakåt och skickar de senaste tre frågorna och svaren till både sökordssteget och svaret. Svaret skickas i samma tråd (`In-Reply-To`) med ämnet "Re: Svar: <första frågan>". Följdfrågor räknas mot samma gränser som andra frågor.
+- Varje fråga sparas i tabellen `questions` (tid, avsändare, status, tokens, kostnad). Sedan version 34 sparas också frågan och svaret, för följdfrågor, men bara i `ASK_CONTEXT_DAYS` dagar (7). Sedan raderar `db.cleanup()` texten och raden finns kvar för kostnaden. Kostnaden räknas med i saldot, månadens kostnad och kostnadslarmet. Gamla rader tas bort efter `KEEP_STORIES_DAYS`.
 - En fråga kostar ungefär $0,02–0,03.
 
 ### watchdog.py
@@ -293,6 +294,7 @@ HTML byggs med f-strängar och `html.escape()`, utan mallmotor. Sidan har stöd 
 | `ASK_MAX_STORIES` | `30` | Så många utskickade nyheter får Claude läsa för att besvara en fråga. |
 | `ASK_DEEP_STORIES` | `5` | För så många av dem tas också utdrag ur källartiklarna med. |
 | `ASK_MAX_ARTICLES` | `30` | Så många andra sparade RSS-artiklar tas med. |
+| `ASK_CONTEXT_DAYS` | `7` | Så länge sparas fråga och svar, så att man kan ställa följdfrågor. Sedan raderas texten. |
 | `CONFIRM_DAYS` | `7` | Hur länge en bekräftelsekod gäller. |
 | `KEEP_STORIES_DAYS` | `365` | Så många dagar sparas körningar och utskickade nyheter (före version 22: 30). `0` eller `-1` betyder att de aldrig raderas, cirka 15–20 MB per år. |
 | `KEEP_ARTICLES_DAYS` | `7` | Så många dagar sparas hämtade RSS-artiklar. Måste vara minst `HOURS_BACK`. 0 eller -1 = för alltid (sedan version 33). |
@@ -415,7 +417,6 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 
 - **Veckosammanfattning:** ett extra mejl på söndagar med veckans största händelser, byggt av de sparade nyheterna.
 - **Bevakning:** mejla till exempel "bevaka Ukraina" och få ett kort mejl när något nytt om ämnet dyker upp i flödena. Bygger på frågefunktionen och arkivet. Behöver en gräns per prenumerant, som frågorna, och ett sätt att avsluta en bevakning.
-- **Följdfrågor:** svara direkt på ett svarsmejl, till exempel "och vad hände sedan?", och låt Claude komma ihåg den förra frågan och svaret. I dag behandlas varje fråga för sig. Kräver att frågan och svaret sparas en tid, vilket de inte gör nu.
 - **Central kostnadshantering:** om fler appar i hemnätverket börjar använda samma Claude-konto stämmer inte saldot på Status längre, eftersom det bara räknar den här appen. Då kan varje app skicka sin kostnad per körning till en gemensam tjänst (på en server eller Pi i nätverket) som håller saldot och larmar. Inte aktuellt så länge bara nyhetsappen använder kontot.
 
 ---
@@ -457,3 +458,4 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | 31 | Svaret på en fråga innehåller bara svaret, utan hänvisningar och källista. 16 december 2026 |
 | 32 | Frågor i HTML-mejl utan textdel hittas, och citat från svarsmejl tas bort. 17 december 2026 |
 | 33 | Alla RSS-artiklar och deras texter sparas (`KEEP_ARTICLES_DAYS` 0 eller -1 = för alltid) i ett fulltextindex (FTS5). Frågor söker också i dem och får utdrag ur källartiklarna bakom de utskickade nyheterna. Larm när disken för säkerhetskopiorna börjar bli full. 17 december 2026 |
+| 34 | Följdfrågor: svara på ett svarsmejl så får Claude de senaste frågorna och svaren i tråden. Fråga och svar sparas i 7 dagar (`ASK_CONTEXT_DAYS`). Svaret kommer i samma mejltråd. 17 december 2026 |
