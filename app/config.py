@@ -2,7 +2,7 @@ import os
 
 # Appens version. Räkna upp vid varje ny version och lägg till en rad i versionshistoriken i UTVECKLING.md
 # (ett test kontrollerar att de stämmer överens).
-VERSION = "25"
+VERSION = "26"
 
 TZ = "Europe/Stockholm"
 DB_PATH = os.getenv("DB_PATH", "/data/nyheter.db")
@@ -71,6 +71,13 @@ WATCH_INTERVAL_MINUTES = int(os.getenv("WATCH_INTERVAL_MINUTES", "10"))   # så 
 WATCH_DOWN_MINUTES = int(os.getenv("WATCH_DOWN_MINUTES", "20"))           # larm när appen inte svarat så här länge
 WATCH_GRACE_MINUTES = int(os.getenv("WATCH_GRACE_MINUTES", "45"))         # larm när en körning inte startat så här länge efter utsatt tid
 WATCH_STATE_FILE = os.getenv("WATCH_STATE_FILE", "/data/watchdog.json")
+
+# Säkerhetskopia av databasen till en annan maskin (python -m app.dbbackup, körs där vakten körs)
+BACKUP_TARGET = os.getenv("BACKUP_TARGET", "")                     # SSH-mål, t.ex. admin@<nas>
+BACKUP_KEY = os.getenv("BACKUP_KEY", "")                           # SSH-nyckel, låst till db-dump på appens maskin
+BACKUP_DIR = os.getenv("BACKUP_DIR", "/data/backup")               # här sparas nyheter-ÅÅÅÅ-MM-DD.db.gz
+BACKUP_KEEP_DAYS = int(os.getenv("BACKUP_KEEP_DAYS", "14"))         # dagliga kopior som behålls
+BACKUP_KEEP_MONTHS = int(os.getenv("BACKUP_KEEP_MONTHS", "12"))     # månadskopior (första i månaden) som behålls
 
 # Prenumeration via mejl: appen läser brevlådan med POP3 (lämna POP3_HOST tomt för att stänga av)
 POP3_HOST = os.getenv("POP3_HOST", "")

@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 16 december 2026 (version 25).
+Senast uppdaterad: 16 december 2026 (version 26).
 
 ---
 
@@ -37,6 +37,7 @@ nyhetsapp/
 │   ├── mailer.py        bygger och skickar nyhetsmejlet (HTML + text) via SMTP
 │   ├── inbox.py         läser brevlådan via POP3, hanterar subscribe/unsubscribe
 │   ├── watchdog.py      vakten: övervakar appen från en annan maskin via /health
+│   ├── dbbackup.py      säkerhetskopia av databasen till vaktens maskin
 │   └── main.py          FastAPI-webbserver, schemaläggare, webbsidor
 ├── feeds.txt            lista över RSS-flöden (Källa | Region | URL)
 ├── requirements.txt     Python-paket
@@ -200,6 +201,14 @@ Vakten, som körs på en **annan** maskin än appen med `python -m app.watchdog`
 - Tillståndet (`active`, `down_since`) sparas i `WATCH_STATE_FILE`, så att en omstart av vakten inte ger dubbla larm.
 - Vakten använder appens `config` och `mailer`, och behöver samma `SMTP_*`, `MAIL_FROM` och `MAIL_TO`, men ingen API-nyckel och ingen databas.
 
+### dbbackup.py
+Säkerhetskopia av databasen till maskinen där vakten körs, en gång per dygn med `python -m app.dbbackup` (systemd-timer eller cron).
+- `fetch()` kör `ssh -i BACKUP_KEY BACKUP_TARGET db-dump`. På appens maskin ska nyckeln vara låst med `command=` till ett skript som kör sqlite3:s backup-funktion inne i containern och skriver kopian till stdout. Nyckeln kan alltså bara läsa databasen. Exempel på skript och nyckelrad står i README.
+- `save()` kontrollerar kopian med `PRAGMA integrity_check` och att tabellen `stories` finns, och sparar den sedan som `BACKUP_DIR/nyheter-ÅÅÅÅ-MM-DD.db.gz`. En trasig kopia sparas aldrig.
+- `prune()` behåller kopior yngre än `BACKUP_KEEP_DAYS` dagar och den första kopian i var och en av de senaste `BACKUP_KEEP_MONTHS` månaderna.
+- Misslyckas något får `MAIL_TO` ett mejl (vaktens `_send`). Tidigare kopior finns kvar.
+- Återställning: stoppa appen, packa upp kopian med `gunzip` till `data/nyheter.db` och starta appen igen.
+
 ### main.py
 Webbsidor och funktioner:
 
@@ -240,6 +249,11 @@ HTML byggs med f-strängar och `html.escape()`, utan mallmotor. Sidan har stöd 
 | `WATCH_DOWN_MINUTES` | `20` | Bara för vakten: larm när appen inte har svarat så här länge. |
 | `WATCH_GRACE_MINUTES` | `45` | Bara för vakten: larm när en körning inte har startat så här länge efter utsatt tid. Längre än schemaläggarens `misfire_grace_time` (30 min), så att en sen körning efter omstart hinner starta. |
 | `WATCH_STATE_FILE` | `/data/watchdog.json` | Bara för vakten: sparar vilka larm som är skickade. |
+| `BACKUP_TARGET` | tom | Bara för säkerhetskopian: SSH-mål, till exempel `admin@<nas>`. |
+| `BACKUP_KEY` | tom | Bara för säkerhetskopian: SSH-nyckeln, låst till `db-dump` på appens maskin. |
+| `BACKUP_DIR` | `/data/backup` | Bara för säkerhetskopian: mappen där kopiorna sparas. |
+| `BACKUP_KEEP_DAYS` | `14` | Bara för säkerhetskopian: så många dagliga kopior behålls. |
+| `BACKUP_KEEP_MONTHS` | `12` | Bara för säkerhetskopian: så många månadskopior (första kopian i månaden) behålls. |
 | `APP_URL` | tom | Lämnas tom. Annars läggs en länk till appen i mejlets fot. |
 | `POP3_HOST/PORT/SECURITY` | `110`, `starttls` | Lämnas tomt för att stänga av prenumerationsfunktionen. |
 | `POP3_USER/PASSWORD` | samma som SMTP | |
@@ -323,6 +337,7 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | `test_title_only.py` | Källor med bara rubriker (AP och Reuters via Google News) i grupperingen och skrivandet |
 | `test_sections.py` | Sektionsval via mejl, tolkning av val, filtrering per mottagare, länkar i mejlet, välkomstmejlet, Status-sidan |
 | `test_web.py` | Webbsidorna och knapparna via FastAPI:s testklient (utan schemaläggaren), escaping |
+| `test_dbbackup.py` | Säkerhetskopian: kontroll, komprimering, larm vid trasig kopia eller SSH-fel, gallring |
 | `test_watchdog.py` | Vakten: utebliven körning, appen svarar inte, stoppad schemaläggare, mejl när allt fungerar igen, `/health` |
 | `test_schedule.py`, `test_version.py` | Schemat och versionsnumret |
 
@@ -349,7 +364,6 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 - **Veckosammanfattning:** ett extra mejl på söndagar med veckans största händelser, byggt av de sparade nyheterna.
 - **Kostnadsöversikt:** kostnad per dag och månad på statussidan, med larm över en vald gräns.
 - **Statistik per källa:** vilka flöden som kommer med i utskicken och vilka som aldrig används.
-- **Backup av databasen** till vakten varje natt, så att de sparade nyheterna finns kvar om NAS:en går sönder.
 
 ---
 
@@ -382,3 +396,4 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | 23 | `KEEP_STORIES_DAYS` 0 eller -1 betyder att utskickade nyheter aldrig raderas. 16 december 2026 |
 | 24 | Ny sida Inställningar (`/installningar`) som listar alla inställningar och visar hur länge data sparas, med länk från startsidan och Status. 16 december 2026 |
 | 25 | AP och Reuters via Google News. De ger bara rubriker, som räknas som extra källor i grupperingen men aldrig ensamma blir en nyhet. 16 december 2026 |
+| 26 | Säkerhetskopia av databasen varje natt till vaktens maskin (`app/dbbackup.py`), via en SSH-nyckel som bara kan läsa databasen. 16 december 2026 |

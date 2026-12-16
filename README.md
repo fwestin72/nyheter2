@@ -106,6 +106,29 @@ Det här fungerar på Raspberry Pi OS (Lite räcker) och behöver varken Docker,
 
 Vakten läser `http://<appens-nas>:8091/health`, som också går att öppna i en webbläsare.
 
+## Säkerhetskopia av databasen
+
+`python -m app.dbbackup` hämtar en kopia av databasen via SSH, kontrollerar den och sparar den komprimerad. Kör den en gång per natt på vaktens maskin. Den behåller 14 dagliga kopior och en kopia per månad i ett år, och mejlar `MAIL_TO` om något går fel.
+
+1. Skapa en nyckel på vaktens maskin: `ssh-keygen -t ed25519 -N "" -f ~/.ssh/nas_dbbackup`.
+2. Lägg skriptet `db-dump.sh` på appens NAS (`chmod 700`, ägt av root):
+   ```sh
+   #!/bin/sh
+   export PATH=/share/CACHEDEV1_DATA/.qpkg/container-station/bin:/usr/bin:/bin
+   docker exec -i nyhetsapp python -c '
+   import os, sqlite3, sys, tempfile
+   fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+   src = sqlite3.connect("file:/data/nyheter.db?mode=ro", uri=True)
+   dst = sqlite3.connect(path); src.backup(dst); dst.close(); src.close()
+   sys.stdout.buffer.write(open(path, "rb").read()); os.remove(path)'
+   ```
+3. Lägg till nyckeln i NAS:ens `authorized_keys`, låst till skriptet och vaktens adress:
+   `command="/sökväg/db-dump.sh",from="<vaktens-ip>",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA... `
+4. Lägg till i `vakt.env`: `BACKUP_TARGET=admin@<appens-nas>`, `BACKUP_KEY=/home/<användare>/.ssh/nas_dbbackup` och `BACKUP_DIR=/home/<användare>/nyhetsvakt/backup`.
+5. Skapa `~/.config/systemd/user/nyhetsbackup.service` (som vaktens, men `Type=oneshot` och `ExecStart=/usr/bin/python3 -m app.dbbackup`) och `nyhetsbackup.timer` med `OnCalendar=*-*-* 04:15` och `Persistent=true`. Starta med `systemctl --user enable --now nyhetsbackup.timer`.
+
+Återställ genom att stoppa appen, packa upp en kopia med `gunzip` till `data/nyheter.db` och starta appen igen.
+
 ## Säkerhet
 
 Öppna inte port 8091 mot internet. Appen saknar inloggning och är tänkt att bara användas i ditt hemnätverk eller via VPN.
