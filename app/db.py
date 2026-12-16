@@ -65,13 +65,19 @@ def init():
 
 
 def cleanup(conn):
-    """Tar bort gamla artiklar (KEEP_ARTICLES_DAYS), obekräftade prenumerationer och gamla körningar (KEEP_STORIES_DAYS)."""
+    """Tar bort gamla artiklar (KEEP_ARTICLES_DAYS), obekräftade prenumerationer och gamla körningar (KEEP_STORIES_DAYS).
+
+    KEEP_STORIES_DAYS 0 eller lägre betyder att körningar och utskickade nyheter aldrig raderas.
+    """
     now = dt.datetime.now(dt.timezone.utc)
     a_cut = (now - dt.timedelta(days=config.KEEP_ARTICLES_DAYS)).isoformat(timespec="seconds")
-    r_cut = (now - dt.timedelta(days=config.KEEP_STORIES_DAYS)).isoformat(timespec="seconds")
     p_cut = (now - dt.timedelta(days=config.CONFIRM_DAYS)).isoformat(timespec="seconds")
     conn.execute("DELETE FROM articles WHERE fetched_at < ?", (a_cut,))
     conn.execute("DELETE FROM pending_subscribers WHERE requested_at < ?", (p_cut,))
+    if config.KEEP_STORIES_DAYS <= 0:
+        conn.commit()
+        return
+    r_cut = (now - dt.timedelta(days=config.KEEP_STORIES_DAYS)).isoformat(timespec="seconds")
     old = [r["id"] for r in conn.execute("SELECT id FROM runs WHERE started_at < ?", (r_cut,))]
     for rid in old:
         conn.execute("DELETE FROM stories WHERE run_id = ?", (rid,))

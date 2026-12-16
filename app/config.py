@@ -2,7 +2,7 @@ import os
 
 # Appens version. Räkna upp vid varje ny version och lägg till en rad i versionshistoriken i UTVECKLING.md
 # (ett test kontrollerar att de stämmer överens).
-VERSION = "22"
+VERSION = "23"
 
 TZ = "Europe/Stockholm"
 DB_PATH = os.getenv("DB_PATH", "/data/nyheter.db")
@@ -17,7 +17,8 @@ MAX_STORIES = int(os.getenv("MAX_STORIES", "15"))
 MAX_ARTICLES_PER_STORY = int(os.getenv("MAX_ARTICLES_PER_STORY", "4"))
 # Högst så många artiklar (de nyaste) skickas till grupperingen. Når en körning gränsen syns det på statussidan.
 MAX_ARTICLES = int(os.getenv("MAX_ARTICLES", "800"))
-# Så länge sparas utskickade nyheter (körningar och texter) respektive hämtade RSS-artiklar
+# Så länge sparas utskickade nyheter (körningar och texter) respektive hämtade RSS-artiklar.
+# KEEP_STORIES_DAYS 0 eller -1 = spara utskickade nyheter för alltid.
 KEEP_STORIES_DAYS = int(os.getenv("KEEP_STORIES_DAYS", "365"))
 KEEP_ARTICLES_DAYS = int(os.getenv("KEEP_ARTICLES_DAYS", "7"))
 
