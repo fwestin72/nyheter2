@@ -391,6 +391,6 @@ def settings_page():
             out.append(f"<tr><td><code>{html.escape(name)}</code></td><td>{value}</td>"
                        f"<td class='meta'>{html.escape(desc)}</td></tr>")
         out.append("</table>")
-    out.append("<p class='meta' style='margin-top:24px'>Vaktens inställningar (<code>WATCH_*</code>) gäller maskinen "
-               "där vakten körs och visas inte här.</p>")
+    out.append("<p class='meta' style='margin-top:24px'>Vaktens och säkerhetskopians inställningar (<code>WATCH_*</code>, "
+               "<code>BACKUP_*</code>) gäller maskinen där vakten körs och visas inte här.</p>")
     return _page("Inställningar – Nyheter", "".join(out))
