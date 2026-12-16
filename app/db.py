@@ -65,10 +65,10 @@ def init():
 
 
 def cleanup(conn):
-    """Tar bort gamla artiklar (7 dagar), obekräftade prenumerationer och gamla körningar (30 dagar)."""
+    """Tar bort gamla artiklar (KEEP_ARTICLES_DAYS), obekräftade prenumerationer och gamla körningar (KEEP_STORIES_DAYS)."""
     now = dt.datetime.now(dt.timezone.utc)
-    a_cut = (now - dt.timedelta(days=7)).isoformat(timespec="seconds")
-    r_cut = (now - dt.timedelta(days=30)).isoformat(timespec="seconds")
+    a_cut = (now - dt.timedelta(days=config.KEEP_ARTICLES_DAYS)).isoformat(timespec="seconds")
+    r_cut = (now - dt.timedelta(days=config.KEEP_STORIES_DAYS)).isoformat(timespec="seconds")
     p_cut = (now - dt.timedelta(days=config.CONFIRM_DAYS)).isoformat(timespec="seconds")
     conn.execute("DELETE FROM articles WHERE fetched_at < ?", (a_cut,))
     conn.execute("DELETE FROM pending_subscribers WHERE requested_at < ?", (p_cut,))
