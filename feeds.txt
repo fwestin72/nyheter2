@@ -6,6 +6,8 @@
 SVT Nyheter | Sverige | https://www.svt.se/nyheter/rss.xml
 Ekot (SR) | Sverige | https://api.sr.se/api/rss/program/83
 DN | Sverige | https://www.dn.se/rss/
+# SvD ger bara början av artikeln (betalvägg)
+SvD | Sverige | https://www.svd.se/feed/articles.rss
 
 # Norden
 NRK | Norge | https://www.nrk.no/toppsaker.rss
@@ -15,10 +17,12 @@ DR | Danmark | https://www.dr.dk/nyheder/service/feeds/allenyheder
 # Tyskland
 Tagesschau | Tyskland | https://www.tagesschau.de/index~rss2.xml
 Der Spiegel | Tyskland | https://www.spiegel.de/schlagzeilen/index.rss
+Die Welt | Tyskland | https://www.welt.de/feeds/latest.rss
 DW | Tyskland | https://rss.dw.com/rdf/rss-en-top
 
 # Frankrike
 Le Monde | Frankrike | https://www.lemonde.fr/rss/une.xml
+Le Figaro | Frankrike | https://www.lefigaro.fr/rss/figaro_actualites.xml
 France 24 | Frankrike | https://www.france24.com/en/rss
 
 # Storbritannien
@@ -38,8 +42,12 @@ Reuters | USA | https://news.google.com/rss/search?q=site:reuters.com+when:1d&hl
 NPR | USA | https://feeds.npr.org/1001/rss.xml
 New York Times | USA | https://rss.nytimes.com/services/xml/rss/nyt/World.xml
 New York Times US | USA | https://rss.nytimes.com/services/xml/rss/nyt/US.xml
-# Epoch Times: tillagd på begäran 17 december 2026, se UTVECKLING.md (Källor)
+# Borgerliga och konservativa källor för bredare perspektiv (version 35 och 36).
+# WSJ:s eget flöde är inaktuellt, därför Google News (bara rubriker).
 Epoch Times | USA | https://feed.theepochtimes.com/news/feed
+WSJ | USA | https://news.google.com/rss/search?q=site:wsj.com+when:1d&hl=en-US&gl=US&ceid=US:en
+New York Post | USA | https://nypost.com/news/feed/
+Fox News | USA | https://moxie.foxnews.com/google-publisher/latest.xml
 
 # Övriga Europa / EU
 El País | Spanien | https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/portada
