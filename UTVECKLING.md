@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 17 december 2026 (version 36).
+Senast uppdaterad: 17 december 2026 (version 37).
 
 ---
 
@@ -330,6 +330,7 @@ Det här gick fel under utvecklingen. Läs avsnittet innan du ändrar i pipeline
    - The Telegraph svarar 402 på sina RSS-flöden. Sedan version 35 hämtas den via Google News (`site:telegraph.co.uk`) och ger bara rubriker, precis som AP och Reuters.
    - WSJ:s eget flöde (feeds.a.dj.com) gav inga artiklar från det senaste dygnet. Sedan version 36 hämtas WSJ via Google News och ger bara rubriker.
    - The Spectator: flödet ger 404 efter flytten till spectator.com.
+   - Epoch Times `news/feed` är ett långsamt urval med artiklar upp till en månad gamla och gav bara 1 artikel per dygn. Sedan version 37 används `world/feed` och `china/feed`.
    - Ersättare som fungerar: Sky News och Japan Times.
    - Testade i december 2026 utan att fungera: News24, Mail & Guardian, The East African, El Universal, SvD Näringsliv, Affärsvärlden, Yahoo Finance och Les Echos.
    - Testa nya flöden inifrån containern på NAS:en. Vissa sajter blockerar servrar men inte vanliga datorer.
@@ -464,3 +465,4 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | 34 | Följdfrågor: svara på ett svarsmejl så får Claude de senaste frågorna och svaren i tråden. Fråga och svar sparas i 7 dagar (`ASK_CONTEXT_DAYS`). Svaret kommer i samma mejltråd. 17 december 2026 |
 | 35 | Nya källor: The Telegraph (via Google News, bara rubriker) och Epoch Times (med artikeltext), för att bredda perspektivet, bland annat på Kina. 17 december 2026 |
 | 36 | Fler borgerliga och konservativa källor för en bredare blandning: SvD (bara början av artiklarna), Die Welt, Le Figaro, New York Post, Fox News och WSJ (via Google News, bara rubriker). 17 december 2026 |
+| 37 | Epoch Times hämtas från världs- och Kinaflödena i stället för `news/feed`, som bara gav en artikel per dygn. 17 december 2026 |

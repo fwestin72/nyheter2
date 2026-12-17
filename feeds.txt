@@ -44,7 +44,9 @@ New York Times | USA | https://rss.nytimes.com/services/xml/rss/nyt/World.xml
 New York Times US | USA | https://rss.nytimes.com/services/xml/rss/nyt/US.xml
 # Borgerliga och konservativa källor för bredare perspektiv (version 35 och 36).
 # WSJ:s eget flöde är inaktuellt, därför Google News (bara rubriker).
-Epoch Times | USA | https://feed.theepochtimes.com/news/feed
+# Epoch Times: news/feed är ett långsamt urval (artiklar en månad bakåt), därför världs- och Kinaflödena
+Epoch Times | USA | https://feed.theepochtimes.com/world/feed
+Epoch Times Kina | USA | https://feed.theepochtimes.com/china/feed
 WSJ | USA | https://news.google.com/rss/search?q=site:wsj.com+when:1d&hl=en-US&gl=US&ceid=US:en
 New York Post | USA | https://nypost.com/news/feed/
 Fox News | USA | https://moxie.foxnews.com/google-publisher/latest.xml
