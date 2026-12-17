@@ -27,6 +27,8 @@ BBC News UK | Storbritannien | https://feeds.bbci.co.uk/news/uk/rss.xml
 # The Guardian blockerar hämtning från servrar
 # The Guardian | Storbritannien | https://www.theguardian.com/world/rss
 Sky News | Storbritannien | https://feeds.skynews.com/feeds/rss/world.xml
+# The Telegraph svarar 402 på sitt eget flöde, därför Google News (bara rubriker)
+The Telegraph | Storbritannien | https://news.google.com/rss/search?q=site:telegraph.co.uk+when:1d&hl=en-GB&gl=GB&ceid=GB:en
 
 # USA
 # AP och Reuters har inga öppna RSS-flöden och blockerar hämtning. Via Google News fås
@@ -36,6 +38,8 @@ Reuters | USA | https://news.google.com/rss/search?q=site:reuters.com+when:1d&hl
 NPR | USA | https://feeds.npr.org/1001/rss.xml
 New York Times | USA | https://rss.nytimes.com/services/xml/rss/nyt/World.xml
 New York Times US | USA | https://rss.nytimes.com/services/xml/rss/nyt/US.xml
+# Epoch Times: tillagd på begäran 17 december 2026, se UTVECKLING.md (Källor)
+Epoch Times | USA | https://feed.theepochtimes.com/news/feed
 
 # Övriga Europa / EU
 El País | Spanien | https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/portada
