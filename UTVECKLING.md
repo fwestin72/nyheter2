@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 17 december 2026 (version 35).
+Senast uppdaterad: 17 december 2026 (version 36).
 
 ---
 
@@ -328,6 +328,8 @@ Det här gick fel under utvecklingen. Läs avsnittet innan du ändrar i pipeline
      - Består en händelse ändå bara av rubrik-artiklar hoppas den över, och körningens meddelande säger "N händelser hoppades över (bara rubriker)".
      - Så bedöms om det räcker: titta efter några körningar på hur ofta AP och Reuters finns bland nyheternas källor och hur många händelser som hoppas över. Hoppas många över, eller kommer de nästan aldrig med, ger de för lite och kan tas bort ur `feeds.txt`.
    - The Telegraph svarar 402 på sina RSS-flöden. Sedan version 35 hämtas den via Google News (`site:telegraph.co.uk`) och ger bara rubriker, precis som AP och Reuters.
+   - WSJ:s eget flöde (feeds.a.dj.com) gav inga artiklar från det senaste dygnet. Sedan version 36 hämtas WSJ via Google News och ger bara rubriker.
+   - The Spectator: flödet ger 404 efter flytten till spectator.com.
    - Ersättare som fungerar: Sky News och Japan Times.
    - Testade i december 2026 utan att fungera: News24, Mail & Guardian, The East African, El Universal, SvD Näringsliv, Affärsvärlden, Yahoo Finance och Les Echos.
    - Testa nya flöden inifrån containern på NAS:en. Vissa sajter blockerar servrar men inte vanliga datorer.
@@ -460,4 +462,5 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | 32 | Frågor i HTML-mejl utan textdel hittas, och citat från svarsmejl tas bort. 17 december 2026 |
 | 33 | Alla RSS-artiklar och deras texter sparas (`KEEP_ARTICLES_DAYS` 0 eller -1 = för alltid) i ett fulltextindex (FTS5). Frågor söker också i dem och får utdrag ur källartiklarna bakom de utskickade nyheterna. Larm när disken för säkerhetskopiorna börjar bli full. 17 december 2026 |
 | 34 | Följdfrågor: svara på ett svarsmejl så får Claude de senaste frågorna och svaren i tråden. Fråga och svar sparas i 7 dagar (`ASK_CONTEXT_DAYS`). Svaret kommer i samma mejltråd. 17 december 2026 |
-| 35 | Nya källor: The Telegraph (via Google News, bara rubriker) och Epoch Times (med artikeltext). Epoch Times lades till på begäran trots att faktagranskare har pekat ut den för vilseledande uppgifter; följ den på sidan Källor. 17 december 2026 |
+| 35 | Nya källor: The Telegraph (via Google News, bara rubriker) och Epoch Times (med artikeltext), för att bredda perspektivet, bland annat på Kina. 17 december 2026 |
+| 36 | Fler borgerliga och konservativa källor för en bredare blandning: SvD (bara början av artiklarna), Die Welt, Le Figaro, New York Post, Fox News och WSJ (via Google News, bara rubriker). 17 december 2026 |
