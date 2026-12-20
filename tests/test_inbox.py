@@ -229,3 +229,39 @@ def test_mejl_som_inte_gar_att_hantera_loggas_och_raderas(box, monkeypatch):
     box(mail("anna@example.invalid", "subscribe"))
     assert last_log().startswith("fel: trasigt")
     assert deleted == [1]  # annars skulle samma mejl ge fel vid varje kontroll
+
+
+def add_run(started_at, status="ok", stories=1):
+    with db.connect() as conn:
+        run_id = conn.execute("INSERT INTO runs(started_at, finished_at, status) VALUES (?,?,?)",
+                              (started_at, started_at, status)).lastrowid
+        for i in range(stories):
+            conn.execute(
+                "INSERT INTO stories(run_id, rank, section, headline, body, sources) "
+                "VALUES (?,?,?,?,?,?)",
+                (run_id, i + 1, config.SECTIONS[0], f"Rubrik {i}", "Text.", "[]"))
+        conn.commit()
+    return run_id
+
+
+def confirm(box, who="anna@example.invalid"):
+    subject = box(mail(who, "subscribe"))[0][1]
+    return box(mail(who, "Re: " + subject))
+
+
+def test_ny_prenumerant_far_dagens_nyheter(box):
+    add_run(db.now_utc())
+    sent = confirm(box)
+    assert sent[0] == ("anna@example.invalid", "Välkommen till Nyheter")
+    assert len(sent) == 2 and sent[1][0] == "anna@example.invalid" and sent[1][1] != "Välkommen till Nyheter"
+    assert last_log() == "subscribe bekräftad, dagens nyheter: mejl skickat till 1"
+
+
+def test_ingen_dagens_korning_bara_valkomst(box):
+    yesterday = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2)).isoformat(timespec="seconds")
+    add_run(yesterday)                    # gammal körning
+    add_run(db.now_utc(), status="error")  # misslyckad i dag
+    add_run(db.now_utc(), stories=0)       # i dag men utan nyheter
+    sent = confirm(box)
+    assert sent == [("anna@example.invalid", "Välkommen till Nyheter")]
+    assert last_log() == "subscribe bekräftad"

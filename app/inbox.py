@@ -5,6 +5,7 @@ Flödet för en ny prenumerant:
    och ett bekräftelsemejl med koden i ämnesraden skickas till adressen.
 2. Mottagaren svarar på bekräftelsemejlet. Svaret har kvar koden i ämnesraden.
 3. När koden och avsändaren stämmer flyttas adressen till subscribers och ett välkomstmejl skickas.
+   Har dagens körning redan gått skickas också dagens nyhetsmejl direkt (todays_run).
 
 Prenumeranter och MAIL_TO kan ställa frågor om nyheterna: "fråga: ..." (se ask.py).
 
@@ -23,6 +24,7 @@ import secrets
 import ssl
 import threading
 from email.utils import parseaddr
+from zoneinfo import ZoneInfo
 
 from . import ask, config, db, mailer
 
@@ -157,16 +159,34 @@ def _confirm(conn, sender, code):
     conn.execute("INSERT OR IGNORE INTO subscribers(email, subscribed_at) VALUES (?, ?)", (sender, db.now_utc()))
     conn.commit()
     times = " och ".join(f"{h:02d}:{m:02d}" for h, m in config.RUN_TIMES)
+    today = todays_run(conn)
+    first = ("Dagens nyheter kommer i ett eget mejl strax." if today
+             else "Du får de första nyheterna vid nästa utskick.")
     mailer.send_simple(
         sender, "Välkommen till Nyheter",
         f"Hej!\n\nDu prenumererar nu på Nyheter, en sammanfattning på svenska av de viktigaste "
-        f"nyheterna från Sverige, Europa och världen. Den skickas varje dag kl. {times}.\n\n"
+        f"nyheterna från Sverige, Europa och världen. Den skickas varje dag kl. {times}. {first}\n\n"
         f"Du får alla sektioner: {', '.join(config.SECTIONS)}.\n\n"
         f"{sections_help()}\n\n"
         f"{ask.help_text()}\n\n"
         f"Vill du sluta få mejlen? Skicka ett mejl med ordet unsubscribe till {mailer.own_address()}.\n",
     )
-    return (sender, "subscribe bekräftad")
+    if not today:
+        return (sender, "subscribe bekräftad")
+    from .pipeline import send_run
+    result = send_run(conn, today, [sender])
+    return (sender, f"subscribe bekräftad, dagens nyheter: {result}")
+
+
+def todays_run(conn):
+    """Id för dagens senaste lyckade körning med nyheter (svensk tid), annars None."""
+    today = dt.datetime.now(ZoneInfo(config.TZ)).date()
+    for run in conn.execute("SELECT id, started_at FROM runs WHERE status='ok' ORDER BY id DESC LIMIT 5"):
+        if dt.datetime.fromisoformat(run["started_at"]).astimezone(ZoneInfo(config.TZ)).date() != today:
+            continue
+        if conn.execute("SELECT 1 FROM stories WHERE run_id=?", (run["id"],)).fetchone():
+            return run["id"]
+    return None
 
 
 def _request(conn, sender):
