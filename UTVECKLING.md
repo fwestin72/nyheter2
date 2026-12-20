@@ -2,7 +2,7 @@
 
 Det här dokumentet beskriver hur appen är byggd, varför den ser ut som den gör och vad man ska tänka på vid vidareutveckling. Installation och daglig användning står i `README.md`.
 
-Senast uppdaterad: 17 december 2026 (version 37).
+Senast uppdaterad: 20 december 2026 (version 38).
 
 ---
 
@@ -184,7 +184,7 @@ Hälsokontrollen kan inte upptäcka att körningar helt uteblir, till exempel om
   Ignorerade mejl får inget svar, för att undvika studsar och loopar.
 - **Dubbel bekräftelse (version 13).** En prenumeration gäller först när adressägaren har svarat på ett bekräftelsemejl. Appen har ingen publik webbsida, så bekräftelsen sker med ett svar i stället för en länk.
   1. "subscribe" lägger adressen i `pending_subscribers` med en slumpad kod på 6 tecken. Ett mejl med ämnesraden "Bekräfta att du vill få Nyheter (kod ABC123)" skickas.
-  2. Ett svar vars ämnesrad innehåller rätt kod, från samma adress och inom `CONFIRM_DAYS` dagar, flyttar adressen till `subscribers`. Då skickas också välkomstmejlet. Koden letas efter innan kommandoorden, så ett svar som råkar innehålla "avsluta" bekräftar ändå.
+  2. Ett svar vars ämnesrad innehåller rätt kod, från samma adress och inom `CONFIRM_DAYS` dagar, flyttar adressen till `subscribers`. Då skickas också välkomstmejlet. Har dagens körning redan gått (status ok, med nyheter, samma datum i svensk tid) skickas dagens nyhetsmejl också direkt till den nya prenumeranten, via `inbox.todays_run()` och `pipeline.send_run(conn, run_id, [adress])`. Pågår körningen just då kommer adressen med i det vanliga utskicket i stället. Koden letas efter innan kommandoorden, så ett svar som råkar innehålla "avsluta" bekräftar ändå.
   3. Fel kod, en annan avsändare eller en utgången kod ignoreras utan svar.
 - **Skydd mot att fylla en främlings brevlåda:**
   - Varje adress får högst ett bekräftelsemejl per `CONFIRM_DAYS`.
@@ -466,3 +466,4 @@ python -m pytest --cov=app --cov-report=term-missing   # med täckning per modul
 | 35 | Nya källor: The Telegraph (via Google News, bara rubriker) och Epoch Times (med artikeltext), för att bredda perspektivet, bland annat på Kina. 17 december 2026 |
 | 36 | Fler borgerliga och konservativa källor för en bredare blandning: SvD (bara början av artiklarna), Die Welt, Le Figaro, New York Post, Fox News och WSJ (via Google News, bara rubriker). 17 december 2026 |
 | 37 | Epoch Times hämtas från världs- och Kinaflödena i stället för `news/feed`, som bara gav en artikel per dygn. 17 december 2026 |
+| 38 | Ny prenumerant får dagens nyhetsmejl direkt efter välkomstmejlet om dagens körning redan har gått. 20 december 2026 |
